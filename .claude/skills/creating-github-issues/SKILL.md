@@ -50,11 +50,17 @@ EOF
 )"
 ```
 
-### Step 3: Add Labels
+### Step 3: Set the Type and Add Labels
 
-Discover current labels and apply appropriate ones:
+Every issue carries a native GitHub issue type: **Bug**, **Feature** or **Task**. The type is the only bug or feature signal.
 
 ```bash
-gh label list --limit 50
-gh issue edit <number> --add-label "enhancement"
+gh api -X PATCH repos/StirlingMarketingGroup/dazzle/issues/<number> -f type=Feature
+```
+
+Every repository in the org has the same labels. Read the list and add the ones that fit:
+
+```bash
+gh label list --limit 100
+gh issue edit <number> --add-label "infra"
 ```
