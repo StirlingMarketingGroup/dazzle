@@ -8,6 +8,7 @@ Every command here is PowerShell. Run it as an administrator. Paste the commands
 
 - **One Dazzle prints for the whole PC.** Each signed-in user runs their own Dazzle, but they all share one port. The first Dazzle to start serves print jobs. The others show "Standing by".
 - **A standby takes over.** When the user whose Dazzle is serving signs out, a standby Dazzle takes the port within a few seconds.
+- **ups.com labels follow the same rule.** The Dazzle that holds port 4349 prints the thermal labels that ups.com sends. A standby takes that port over the same way.
 - **Dazzle picks the label printer.** A print job goes to the first printer whose name or driver says it is a Zebra, Bixolon or ZPL printer. Every user who has not chosen a printer in the window gets the same pick, so the label prints the same way no matter whose Dazzle is serving. [Choose the printer](#choose-the-printer) covers the exceptions.
 
 ## The update command

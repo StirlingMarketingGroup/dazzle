@@ -10,6 +10,7 @@ Dazzle is a ZPL print server for thermal label printers. It is a Tauri desktop a
   - `main.rs` is the entry point. `lib.rs` sets up the app, the tray icon and the plugins.
   - `commands.rs` holds the Tauri commands: printers and the printer choice, print, the config, the server's status and restart, launch at login, and the print log.
   - `server.rs` is the HTTP print server (Axum).
+  - `ups.rs` answers as the UPS Thermal Printing app's local server on port 4349, so ups.com thermal labels print through Dazzle. `ups_label_window.html` is the page it serves to ups.com's pop-up.
   - `printing.rs` finds printers and sends raw bytes: `lp -o raw` on macOS and Linux, the raw spool API on Windows. It also picks the printer for a job that names none (`choice`): the Group Policy printer, then the user's saved one if it is installed, then one that looks like a ZPL printer, then the system default.
   - `config.rs` is the saved config. `policy.rs` reads the settings an administrator sets through Group Policy, and `autostart.rs` is "launch at login". Both act on Windows only.
 - **Config files.** `src-tauri/tauri.conf.json` (it also holds the app's version), `src-tauri/capabilities/`, `src-tauri/Cargo.toml` and `package.json`.

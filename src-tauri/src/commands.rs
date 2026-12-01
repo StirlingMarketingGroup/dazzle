@@ -58,6 +58,17 @@ pub fn get_server_status(
 }
 
 #[tauri::command]
+pub fn get_ups_status(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<server::ServerStatus, String> {
+    state
+        .ups_status
+        .read()
+        .map(|s| s.clone())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn restart_server(state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
     crate::restart_server(state.inner()).await;
     Ok(())

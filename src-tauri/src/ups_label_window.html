@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Dazzle</title>
+  </head>
+  <body style="font-family: system-ui, sans-serif; font-size: 14px; padding: 16px">
+    <p id="status"></p>
+    <script>
+      (function () {
+        var statusElement = document.getElementById('status');
+        // ups.com sends each label of a shipment in its own message, 100 ms apart.
+        // They wait here, so they print in the order they came.
+        var labels = [];
+        var printing = false;
+        var failed = false;
+        var closing;
+
+        function show(text) {
+          statusElement.textContent = text;
+        }
+
+        function printNextLabel() {
+          if (printing || labels.length === 0) return;
+          printing = true;
+          var label = labels.shift();
+          var request = new XMLHttpRequest();
+          request.onloadend = function () {
+            printing = false;
+            var line = request.responseText;
+            if (window.opener) {
+              window.opener.postMessage({ requestType: 'response', query: line }, label.origin);
+            }
+            if (line.indexOf('status=OK&') !== 0) {
+              failed = true;
+              show(
+                'The label did not print: ' + (line.split('&cause=')[1] || 'Dazzle did not answer')
+              );
+            } else if (!failed) {
+              show('Printed.');
+              // ups.com leaves this window open, so close it once every label has printed.
+              if (labels.length === 0) {
+                closing = setTimeout(function () {
+                  window.close();
+                }, 2000);
+              }
+            }
+            printNextLabel();
+          };
+          request.open('POST', '/print');
+          // Joined by hand, as the app's page does. /print reads the base64 as it is.
+          request.send('labelBytes=' + label.data);
+        }
+
+        window.addEventListener('message', function (event) {
+          // Only a label from ups.com or one of its subdomains, over https, is printed.
+          if (!/^https:\/\/([a-z0-9-]+\.)*ups\.com(:\d+)?$/.test(event.origin)) return;
+          if (typeof event.data !== 'string') return;
+          clearTimeout(closing);
+          labels.push({ data: event.data, origin: event.origin });
+          if (!failed) show('Printing…');
+          printNextLabel();
+        });
+
+        if (!window.opener) {
+          show('ups.com opens this window to print a thermal label through Dazzle.');
+          return;
+        }
+
+        // ups.com sends this window to its help page unless it hears from it within
+        // 2 seconds, so ask at once. The opener's origin cannot be read from here, and
+        // this message holds nothing private: only a label that ups.com sends back is printed.
+        window.opener.postMessage(
+          {
+            requestType: 'request',
+            labelType: 'zpl',
+            printer: 'Dazzle',
+            windowName: window.name,
+            version: '3.0.0',
+          },
+          '*'
+        );
+        show('Asking ups.com for the label…');
+      })();
+    </script>
+  </body>
+</html>

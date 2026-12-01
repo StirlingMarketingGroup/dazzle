@@ -8,6 +8,7 @@ interface AppStore {
   config: AppConfig;
   printJobs: PrintJob[];
   serverStatus: ServerStatus;
+  upsStatus: ServerStatus;
   loading: boolean;
   initError: string | null;
   autostart: Autostart;
@@ -27,6 +28,7 @@ export const useAppStore = create<AppStore>((set) => ({
   config: { port: 29100, selected_printer: null },
   printJobs: [],
   serverStatus: { state: 'starting' },
+  upsStatus: { state: 'starting' },
   loading: true,
   initError: null,
   autostart: 'off',
@@ -60,13 +62,20 @@ export const useAppStore = create<AppStore>((set) => ({
       })
     );
 
+    listeners.push(
+      await listen<ServerStatus>('ups-status', (event) => {
+        set({ upsStatus: event.payload });
+      })
+    );
+
     try {
-      const [printers, config, printJobs, serverStatus, autostart, printerChoice] =
+      const [printers, config, printJobs, serverStatus, upsStatus, autostart, printerChoice] =
         await Promise.all([
           invoke<Printer[]>('list_printers'),
           invoke<AppConfig>('get_config'),
           invoke<PrintJob[]>('get_print_jobs'),
           invoke<ServerStatus>('get_server_status'),
+          invoke<ServerStatus>('get_ups_status'),
           invoke<Autostart>('get_autostart'),
           invoke<PrinterChoice | null>('get_printer_choice'),
         ]);
@@ -76,6 +85,7 @@ export const useAppStore = create<AppStore>((set) => ({
         config,
         printJobs,
         serverStatus,
+        upsStatus,
         autostart,
         printerChoice,
         loading: false,
