@@ -1,39 +1,101 @@
 # Repository Guidelines
 
-## Project Structure & Module Organization
+Dazzle is a ZPL print server for thermal label printers. It is a Tauri desktop app: a React window, a Rust backend, and a tray icon.
 
-- Frontend: `src/` (React + TypeScript). Components in `src/components/` (PascalCase `.tsx`), state in `src/store/` (Zustand), types in `src/types/`.
-- Styles: `src/index.css` with Tailwind; config in `tailwind.config.js` and `postcss.config.js`.
-- Desktop backend: `src-tauri/` (Rust, Tauri). App entry `src-tauri/src/main.rs`, commands in `src-tauri/src/commands.rs`, config in `src-tauri/tauri.conf.json` and `src-tauri/capabilities/`.
-- Build output: `dist/`. Do not commit artifacts.
+## Project Structure
+
+- **Frontend, `src/`** (React + TypeScript). `App.tsx` is the main layout. Components are in `src/components/` (PascalCase `.tsx`, each with its test beside it), state is in `src/store/index.ts` (Zustand), and types are in `src/types/index.ts`.
+- **Styles.** `src/index.css` with Tailwind 4. The theme is the `@theme` block in that file, and `vite.config.ts` loads Tailwind.
+- **Backend, `src-tauri/src/`** (Rust, Tauri 2):
+  - `main.rs` is the entry point. `lib.rs` sets up the app, the tray icon and the plugins.
+  - `commands.rs` holds the Tauri commands: printers and the printer choice, print, the config, the server's status and restart, launch at login, and the print log.
+  - `server.rs` is the HTTP print server (Axum).
+  - `printing.rs` finds printers and sends raw bytes: `lp -o raw` on macOS and Linux, the raw spool API on Windows. It also picks the printer for a job that names none (`choice`): the Group Policy printer, then the user's saved one if it is installed, then one that looks like a ZPL printer, then the system default.
+  - `config.rs` is the saved config. `policy.rs` reads the settings an administrator sets through Group Policy, and `autostart.rs` is "launch at login". Both act on Windows only.
+- **Config files.** `src-tauri/tauri.conf.json` (it also holds the app's version), `src-tauri/capabilities/`, `src-tauri/Cargo.toml` and `package.json`.
+- **Client library, `packages/client/`.** The release publishes it to npm as `dazzle-zpl`.
+- **Build output, `dist/`.** Do not commit artifacts.
+
+## Key Concepts
+
+- **Print server.** An HTTP server on a port the user can change (default 29100) takes ZPL by `POST`. "HTTP API" in `README.md` has the routes.
+- **One server per port.** Each user has a config of their own, and every signed-in user shares the PC's loopback ports. So when two users keep the same port, one Dazzle serves and the other stands by. A standby takes the port when the serving one exits.
+- **System tray.** The tray icon is always there. Its badge is green when a Dazzle serves this PC and red when none does. A click shows or hides the window, and the menu has Show / Hide and Quit. The printer is chosen in the window.
+
+## Technology Stack
+
+- **Frontend:** React 19, TypeScript, Tailwind CSS, Vite. Icons are Phosphor React.
+- **Backend:** Rust, Tauri 2, Tokio, Axum.
+- **State:** Zustand.
 
 ## Build, Test, and Development Commands
 
-- `npm run dev` — Start Vite dev server for the web UI.
-- `npm run build` — Production build of the web assets to `dist/`.
-- `npm run tauri dev` — Run the full desktop app (Tauri + frontend) in dev.
-- `npm run tauri build` — Build a desktop binary via Tauri.
-- Rust-only: `cd src-tauri && cargo build` (or `cargo check` for fast checks).
+- `npm run tauri dev`: run the full desktop app with hot reload, frontend and backend.
+- `npm run dev`: start the Vite dev server for the web UI alone.
+- `npm run build`: build the web assets to `dist/`.
+- `npm run tauri build`: build the desktop app for this platform.
+- `cd src-tauri && cargo build`: build the Rust backend alone. `cargo check` is the fast compile check.
+- `npm run check`: lint, format check, typecheck and `cargo check`. The pre-push hook runs it.
+- `npm run test:run`: run the frontend tests (Vitest) once.
+- `cd src-tauri && cargo test`: run the Rust tests.
+
+You need a current stable Rust toolchain, which is what CI builds with, and a Node.js version that `engines` in `package.json` allows. macOS also needs the Xcode command line tools.
+
+## Development Server
+
+**Do not kill a running `npm run tauri dev`, and do not look for its PID to restart it.**
+
+- A change to a TypeScript or React file reloads at once.
+- A change to a Rust file recompiles and restarts the app by itself.
+- If you believe a manual restart is needed, ask the developer first.
+
+## Before You Finish
+
+Run the builds, so every error and warning shows before the work is called done:
+
+1. `npm run build`
+2. `cd src-tauri && cargo build`, and `cargo test` when you changed Rust.
+3. `npm run tauri build`, when the change can affect the bundle.
+
+CI also runs `npm run check` and `npm run test:run`.
+
+## Refactoring
+
+**Be eager to rewrite and refactor. It is encouraged and expected.**
+
+- Slight awkwardness? Consider refactoring.
+- Code feels patched together? Rewrite it cleanly.
+- Adding a feature requires contortions? Step back and redesign first.
+- Delete code aggressively. Less code is better code.
 
 ## Coding Style & Naming Conventions
 
-- TypeScript strict mode is enabled; keep types precise. Prefer `@/` path alias over long relatives.
-- Components: PascalCase (`PrinterList.tsx`). Hooks: `useX.ts`. Store files: `useSomethingStore.ts`. Types live in `src/types/index.ts`.
-- Indentation: 2 spaces; favor functional components and hooks. Use Tailwind utility classes for styling.
+**TypeScript and React**
+
+- Strict mode is on. Keep types precise.
+- Use the `@/` path alias, not long relative paths.
+- Components are PascalCase (`PrinterSelect.tsx`). Functions and variables are camelCase. Hooks are `useX.ts`.
+- Write functional components with hooks. Style with Tailwind utility classes.
+- Indent with 2 spaces.
+
+**Rust**
+
+- Follow Rust naming (snake_case).
+- A function the window calls is a `#[tauri::command]`.
+- Return a `Result` for an error. Use async/await for I/O.
 
 ## Commit & Pull Request Guidelines
 
-- Use concise, typed prefixes: `feat:`, `fix:`, `refactor:`, `docs:`, `chore:`.
-- PRs should include: clear description, linked issues, platform(s) tested (Windows/macOS/Linux).
+- Start a commit message with a typed prefix: `feat:`, `fix:`, `refactor:`, `docs:` or `chore:`. A scope is welcome: `fix(ci):`. Name the issue when there is one.
+- A pull request has a clear description, its linked issues, and the platforms it was tested on (Windows, macOS, Linux).
 
-## Development Process & Auto-Restart Behavior
+## Releasing
 
-- This project automatically restarts when Rust code changes are detected in `src-tauri/`.
-- The frontend also has hot reload capabilities for React/TypeScript changes.
-- **For agents**: DO NOT manually kill running processes or search for PIDs to restart the application.
+- Release by changing `version` in `src-tauri/tauri.conf.json` in a pull request. Its merge is the release. Never push a `v*` tag.
+- Before changing a workflow file, read "Releasing" in `README.md` for the rules it must keep.
 
 ## Security & Configuration Tips
 
-- Respect Tauri capabilities; only request permissions you use (`src-tauri/capabilities/`).
-- Avoid hardcoded user paths; use Tauri plugins (`@tauri-apps/plugin-os`) and Rust helpers.
-- Never commit secrets; configuration belongs in environment or Tauri config.
+- Respect Tauri capabilities. Ask only for the permissions you use (`src-tauri/capabilities/`).
+- Do not hardcode a user's paths. Use `dirs` in Rust (`dirs::config_dir()`) or `@tauri-apps/api/path` in the window.
+- Never commit a secret. Configuration belongs in the environment or the Tauri config.
