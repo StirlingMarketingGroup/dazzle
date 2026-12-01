@@ -13,6 +13,7 @@ function resetStore() {
     config: { port: 29100, selected_printer: null },
     printJobs: [],
     serverStatus: { state: 'starting' },
+    upsStatus: { state: 'starting' },
     loading: true,
     initError: null,
     autostart: 'off',
@@ -36,6 +37,7 @@ describe('useAppStore', () => {
       });
       expect(state.printJobs).toEqual([]);
       expect(state.serverStatus).toEqual({ state: 'starting' });
+      expect(state.upsStatus).toEqual({ state: 'starting' });
       expect(state.autostart).toBe('off');
       expect(state.printerChoice).toBeNull();
       expect(state.loading).toBe(true);
@@ -70,6 +72,7 @@ describe('useAppStore', () => {
         .mockResolvedValueOnce(config) // get_config
         .mockResolvedValueOnce(printJobs) // get_print_jobs
         .mockResolvedValueOnce({ state: 'serving' }) // get_server_status
+        .mockResolvedValueOnce({ state: 'standby' }) // get_ups_status
         .mockResolvedValueOnce('user') // get_autostart
         .mockResolvedValueOnce({ name: 'Zebra ZD420', source: 'policy' }); // get_printer_choice
       mockListen.mockResolvedValue(() => {});
@@ -83,9 +86,11 @@ describe('useAppStore', () => {
       expect(state.config).toEqual(config);
       expect(state.printJobs).toEqual(printJobs);
       expect(state.serverStatus).toEqual({ state: 'serving' });
+      expect(state.upsStatus).toEqual({ state: 'standby' });
       expect(state.autostart).toBe('user');
       expect(state.printerChoice).toEqual({ name: 'Zebra ZD420', source: 'policy' });
       expect(mockInvoke).toHaveBeenCalledWith('get_server_status');
+      expect(mockInvoke).toHaveBeenCalledWith('get_ups_status');
       expect(mockInvoke).toHaveBeenCalledWith('get_printer_choice');
     });
 
@@ -106,6 +111,7 @@ describe('useAppStore', () => {
         .mockResolvedValueOnce({ port: 29100, selected_printer: null })
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce({ state: 'starting' })
+        .mockResolvedValueOnce({ state: 'starting' })
         .mockResolvedValueOnce('off')
         .mockResolvedValueOnce(null);
       mockListen.mockResolvedValue(() => {});
@@ -115,6 +121,7 @@ describe('useAppStore', () => {
       const listenedEvents = mockListen.mock.calls.map((call) => call[0]);
       expect(listenedEvents).toContain('print-job');
       expect(listenedEvents).toContain('server-status');
+      expect(listenedEvents).toContain('ups-status');
       expect(mockListen.mock.invocationCallOrder[0]).toBeLessThan(
         mockInvoke.mock.invocationCallOrder[0]
       );
@@ -125,6 +132,7 @@ describe('useAppStore', () => {
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce({ port: 29100, selected_printer: null })
         .mockResolvedValueOnce([])
+        .mockResolvedValueOnce({ state: 'starting' })
         .mockResolvedValueOnce({ state: 'starting' })
         .mockResolvedValueOnce('off')
         .mockResolvedValueOnce(null);
@@ -235,6 +243,7 @@ describe('useAppStore', () => {
         .mockResolvedValueOnce({ port: 29100, selected_printer: null })
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce({ state: 'starting' })
+        .mockResolvedValueOnce({ state: 'starting' })
         .mockResolvedValueOnce('off')
         .mockResolvedValueOnce(null);
 
@@ -276,6 +285,7 @@ describe('useAppStore', () => {
         .mockResolvedValueOnce({ port: 29100, selected_printer: null })
         .mockResolvedValueOnce([existingJob])
         .mockResolvedValueOnce({ state: 'starting' })
+        .mockResolvedValueOnce({ state: 'starting' })
         .mockResolvedValueOnce('off')
         .mockResolvedValueOnce(null);
 
@@ -314,6 +324,7 @@ describe('useAppStore', () => {
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce({ port: 29100, selected_printer: null })
         .mockResolvedValueOnce(existingJobs)
+        .mockResolvedValueOnce({ state: 'starting' })
         .mockResolvedValueOnce({ state: 'starting' })
         .mockResolvedValueOnce('off')
         .mockResolvedValueOnce(null);

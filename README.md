@@ -15,6 +15,7 @@ A lightweight, open-source Tauri desktop app for printing ZPL directly to therma
 - Auto-start on login (optional)
 - Print queue/history view
 - Configurable port (default: 29100)
+- Prints thermal labels from ups.com with no UPS app installed
 
 ## Install
 
@@ -158,6 +159,17 @@ const res = await fetch('http://localhost:29100/printers');
 const printers = await res.json();
 // [{ "name": "ZebraRaw", "is_default": true }, ...]
 ```
+
+## UPS thermal labels from ups.com
+
+ups.com prints a thermal label through UPS's own helper, the UPS Thermal Printing app. That app runs a small server on `127.0.0.1:4349`. Dazzle answers on that port the way version 3.0.0 of the app does, so a computer that runs Dazzle prints ups.com thermal labels with no UPS app installed.
+
+- **Printer.** The label goes to the printer Dazzle uses for a job that names none. Dazzle asks ups.com for a ZPL label.
+- **Pop-ups.** ups.com opens a small window on `127.0.0.1:4349` to hand the label over. Allow pop-ups from ups.com. The window closes by itself when the label has printed.
+- **The UPS app.** On a computer that also has the UPS Thermal Printing app, whichever of the two starts first holds port 4349 and prints the ups.com labels. When the UPS app holds it, Dazzle's window says that the port is taken, and Dazzle's own API is not affected.
+- **Who can print this way.** The window takes a label only from a page on ups.com, over https. Dazzle refuses a request to port 4349 from any other website.
+
+Dazzle is not affiliated with UPS.
 
 ## Tech Stack
 

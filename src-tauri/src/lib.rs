@@ -4,6 +4,7 @@ mod config;
 mod policy;
 mod printing;
 mod server;
+mod ups;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -14,6 +15,7 @@ pub struct AppState {
     pub print_jobs: RwLock<Vec<server::PrintJob>>,
     pub server_handle: tokio::sync::Mutex<Option<server::ServerHandle>>,
     pub server_status: RwLock<server::ServerStatus>,
+    pub ups_status: RwLock<server::ServerStatus>,
     pub app_handle: tauri::AppHandle,
 }
 
@@ -53,6 +55,34 @@ pub fn set_server_status(state: &AppState, status: server::ServerStatus) {
             .body(error)
             .show();
     }
+}
+
+/// The only writer of `ups_status`. Any PC with UPS's own app has this port taken,
+/// so a change shows in the window only: no tray badge and no notification.
+pub fn set_ups_status(state: &AppState, status: server::ServerStatus) {
+    {
+        let mut current = state
+            .ups_status
+            .write()
+            .unwrap_or_else(|err| err.into_inner());
+        if *current == status {
+            return;
+        }
+        *current = status.clone();
+    }
+
+    match &status {
+        server::ServerStatus::Serving => log::info!("Answering ups.com on port {}", ups::PORT),
+        server::ServerStatus::Standby => {
+            log::info!("Another user's Dazzle answers ups.com on this PC")
+        }
+        server::ServerStatus::Failed { error } => {
+            log::warn!("ups.com labels do not print through Dazzle: {error}")
+        }
+        server::ServerStatus::Starting => {}
+    }
+
+    let _ = state.app_handle.emit("ups-status", &status);
 }
 
 pub async fn restart_server(state: &Arc<AppState>) {
@@ -232,6 +262,7 @@ pub fn run() {
             commands::set_config,
             commands::get_print_jobs,
             commands::get_server_status,
+            commands::get_ups_status,
             commands::restart_server,
             commands::get_autostart,
             commands::set_autostart,
@@ -258,6 +289,7 @@ pub fn run() {
                 print_jobs: RwLock::new(Vec::new()),
                 server_handle: tokio::sync::Mutex::new(None),
                 server_status: RwLock::new(server::ServerStatus::Starting),
+                ups_status: RwLock::new(server::ServerStatus::Starting),
                 app_handle: app.handle().clone(),
             });
 

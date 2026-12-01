@@ -33,8 +33,8 @@ pub enum JobStatus {
     Failed,
 }
 
-/// Who answers print jobs on this PC's port. Loopback ports are shared by every
-/// signed-in user, so only one Dazzle on the PC can serve.
+/// Who answers on one loopback port. Loopback ports are shared by every
+/// signed-in user, so only one Dazzle on the PC can serve that port.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum ServerStatus {
@@ -61,7 +61,7 @@ struct PrintResponse {
 }
 
 #[derive(Serialize, Deserialize)]
-struct StatusResponse {
+pub(crate) struct StatusResponse {
     status: String,
     version: String,
 }
@@ -83,50 +83,31 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-async fn print_handler(
-    State(state): State<Arc<crate::AppState>>,
-    Query(query): Query<PrintQuery>,
-    body: Bytes,
-) -> Result<Json<PrintResponse>, (StatusCode, String)> {
-    if body.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "Empty ZPL body".to_string()));
-    }
+/// The printer for a job that names none.
+pub async fn chosen_printer(state: &Arc<crate::AppState>) -> Result<Option<String>, String> {
+    let selected = state
+        .config
+        .read()
+        .ok()
+        .and_then(|config| config.selected_printer.clone());
+    let choice = tokio::task::spawn_blocking(move || printing::choice(selected.as_deref()))
+        .await
+        .map_err(|e| format!("Task panicked: {e}"))??;
+    Ok(choice.map(|printer| printer.name))
+}
 
-    let data = if query.encoding.as_deref() == Some("base64") {
-        base64::engine::general_purpose::STANDARD
-            .decode(&body)
-            .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid base64: {e}")))?
-    } else {
-        body.to_vec()
-    };
-
-    let printer = match query.printer {
-        Some(name) => name,
-        None => {
-            let selected = state
-                .config
-                .read()
-                .ok()
-                .and_then(|config| config.selected_printer.clone());
-            tokio::task::spawn_blocking(move || printing::choice(selected.as_deref()))
-                .await
-                .map_err(|e| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("Task panicked: {e}"),
-                    )
-                })?
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
-                .ok_or((StatusCode::BAD_REQUEST, "No printer found".to_string()))?
-                .name
-        }
-    };
-
+/// Send `data` to `printer` and record the job in the window's list.
+/// The returned job is Completed, or Failed with its error.
+pub async fn run_print_job(
+    state: &Arc<crate::AppState>,
+    printer: String,
+    data: Vec<u8>,
+) -> PrintJob {
     let job_id = generate_id();
     let zpl_preview = String::from_utf8_lossy(&data[..data.len().min(200)]).to_string();
 
     let mut job = PrintJob {
-        id: job_id.clone(),
+        id: job_id,
         printer: printer.clone(),
         timestamp: now_secs(),
         status: JobStatus::Printing,
@@ -139,12 +120,7 @@ async fn print_handler(
     // Run blocking print operation off the async runtime
     let print_result = tokio::task::spawn_blocking(move || printing::send_raw(&printer, &data))
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Print task panicked: {e}"),
-            )
-        })?;
+        .unwrap_or_else(|e| Err(format!("Print task panicked: {e}")));
 
     match print_result {
         Ok(()) => {
@@ -166,13 +142,43 @@ async fn print_handler(
 
     state.app_handle.emit("print-job", &job).ok();
 
+    job
+}
+
+async fn print_handler(
+    State(state): State<Arc<crate::AppState>>,
+    Query(query): Query<PrintQuery>,
+    body: Bytes,
+) -> Result<Json<PrintResponse>, (StatusCode, String)> {
+    if body.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "Empty ZPL body".to_string()));
+    }
+
+    let data = if query.encoding.as_deref() == Some("base64") {
+        base64::engine::general_purpose::STANDARD
+            .decode(&body)
+            .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid base64: {e}")))?
+    } else {
+        body.to_vec()
+    };
+
+    let printer = match query.printer {
+        Some(name) => name,
+        None => chosen_printer(&state)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .ok_or((StatusCode::BAD_REQUEST, "No printer found".to_string()))?,
+    };
+
+    let job = run_print_job(&state, printer, data).await;
+
     if matches!(job.status, JobStatus::Failed) {
         Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             job.error.unwrap_or_default(),
         ))
     } else {
-        Ok(Json(PrintResponse { job_id }))
+        Ok(Json(PrintResponse { job_id: job.id }))
     }
 }
 
@@ -189,7 +195,7 @@ async fn printers_handler() -> Result<Json<Vec<printing::Printer>>, (StatusCode,
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
-async fn status_handler(State(state): State<Arc<crate::AppState>>) -> Json<StatusResponse> {
+pub async fn status_handler(State(state): State<Arc<crate::AppState>>) -> Json<StatusResponse> {
     Json(StatusResponse {
         status: "running".to_string(),
         // The release version lives in tauri.conf.json; Cargo.toml's is never bumped.
@@ -198,26 +204,68 @@ async fn status_handler(State(state): State<Arc<crate::AppState>>) -> Json<Statu
 }
 
 pub struct ServerHandle {
-    task: tokio::task::JoinHandle<()>,
+    tasks: [tokio::task::JoinHandle<()>; 2],
     cancel: CancellationToken,
 }
 
 impl ServerHandle {
-    /// Gracefully shut down the server and wait for it to stop.
+    /// Stop both listeners and wait up to 2 seconds for them to finish.
     pub async fn shutdown(self) {
         self.cancel.cancel();
-        // Wait up to 2 seconds for graceful shutdown
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), self.task).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            for task in self.tasks {
+                let _ = task.await;
+            }
+        })
+        .await;
     }
 }
 
 const RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Start the print server. It serves when it can bind the port, and otherwise
-/// retries every RETRY_INTERVAL, so a standby Dazzle takes the port over when
-/// the serving one exits.
+/// Serve `router` on a loopback port. It serves when it can bind the port, and
+/// otherwise retries every RETRY_INTERVAL, so a standby Dazzle takes the port
+/// over when the serving one exits.
+async fn listen(
+    router: Router,
+    port: u16,
+    report: impl Fn(ServerStatus) + Send + 'static,
+    cancel: CancellationToken,
+) {
+    loop {
+        match TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(listener) => {
+                log::info!("HTTP server listening on 127.0.0.1:{port}");
+                report(ServerStatus::Serving);
+                let shutdown = cancel.clone();
+                if let Err(e) = axum::serve(listener, router.clone())
+                    .with_graceful_shutdown(async move { shutdown.cancelled().await })
+                    .await
+                {
+                    log::error!("Server error: {e}");
+                }
+            }
+            Err(e) => {
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    status = bind_failure_status(port, &e) => {
+                        report(status);
+                    }
+                }
+            }
+        }
+
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(RETRY_INTERVAL) => {}
+        }
+    }
+}
+
+/// Start the Dazzle API and the UPS port.
 pub fn start(state: Arc<crate::AppState>) -> ServerHandle {
     crate::set_server_status(&state, ServerStatus::Starting);
+    crate::set_ups_status(&state, ServerStatus::Starting);
 
     let router = Router::new()
         .route("/print", post(print_handler))
@@ -228,46 +276,33 @@ pub fn start(state: Arc<crate::AppState>) -> ServerHandle {
         .with_state(state.clone());
 
     let cancel = CancellationToken::new();
-    let cancel_task = cancel.clone();
 
-    let task = tokio::spawn(async move {
-        loop {
-            let port = state
-                .config
-                .read()
-                .unwrap_or_else(|err| err.into_inner())
-                .port;
+    // A port change restarts the server (`commands::set_config`), so one read is enough.
+    let port = state
+        .config
+        .read()
+        .unwrap_or_else(|err| err.into_inner())
+        .port;
+    let api_state = state.clone();
+    let api = tokio::spawn(listen(
+        router,
+        port,
+        move |status| crate::set_server_status(&api_state, status),
+        cancel.clone(),
+    ));
 
-            match TcpListener::bind(("127.0.0.1", port)).await {
-                Ok(listener) => {
-                    log::info!("HTTP server listening on 127.0.0.1:{port}");
-                    crate::set_server_status(&state, ServerStatus::Serving);
-                    let shutdown = cancel_task.clone();
-                    if let Err(e) = axum::serve(listener, router.clone())
-                        .with_graceful_shutdown(async move { shutdown.cancelled().await })
-                        .await
-                    {
-                        log::error!("Server error: {e}");
-                    }
-                }
-                Err(e) => {
-                    tokio::select! {
-                        _ = cancel_task.cancelled() => return,
-                        status = bind_failure_status(port, &e) => {
-                            crate::set_server_status(&state, status);
-                        }
-                    }
-                }
-            }
+    let ups_state = state.clone();
+    let ups = tokio::spawn(listen(
+        crate::ups::router(state),
+        crate::ups::PORT,
+        move |status| crate::set_ups_status(&ups_state, status),
+        cancel.clone(),
+    ));
 
-            tokio::select! {
-                _ = cancel_task.cancelled() => return,
-                _ = tokio::time::sleep(RETRY_INTERVAL) => {}
-            }
-        }
-    });
-
-    ServerHandle { task, cancel }
+    ServerHandle {
+        tasks: [api, ups],
+        cancel,
+    }
 }
 
 /// What a failed bind means: another Dazzle on this PC is serving, or nothing is.
@@ -404,6 +439,53 @@ mod tests {
                 error: format!("Failed to bind port {port}: denied"),
             }
         );
+    }
+
+    #[tokio::test]
+    async fn listen_takes_the_port_over_when_the_serving_dazzle_exits() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let app = Router::new().route("/status", get(dazzle_status));
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let listen_task = tokio::spawn(listen(
+            Router::new(),
+            port,
+            move |status| {
+                send.send(status).ok();
+            },
+            cancel.clone(),
+        ));
+
+        let standby = tokio::time::timeout(std::time::Duration::from_secs(10), receive.recv())
+            .await
+            .expect("timed out waiting for standby")
+            .expect("listen stopped");
+        assert_eq!(standby, ServerStatus::Standby);
+
+        server.abort();
+
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                match receive.recv().await {
+                    Some(ServerStatus::Serving) => return,
+                    Some(_) => {}
+                    None => panic!("listen stopped"),
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting to serve");
+
+        cancel.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(10), listen_task)
+            .await
+            .expect("listen did not stop")
+            .unwrap();
     }
 
     #[tokio::test]

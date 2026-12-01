@@ -4,6 +4,7 @@ import { useAppStore } from '@/store';
 
 export default function ServerStatus() {
   const serverStatus = useAppStore((s) => s.serverStatus);
+  const upsStatus = useAppStore((s) => s.upsStatus);
   const config = useAppStore((s) => s.config);
   const updateConfig = useAppStore((s) => s.updateConfig);
   const restartServer = useAppStore((s) => s.restartServer);
@@ -87,6 +88,16 @@ export default function ServerStatus() {
           GitHub
         </a>
       </p>
+
+      {upsStatus.state !== 'starting' && (
+        <p className="text-xs text-app-muted mt-2">
+          {upsStatus.state === 'serving' && 'ups.com thermal labels print through this Dazzle.'}
+          {upsStatus.state === 'standby' &&
+            "Another signed-in user's Dazzle prints ups.com thermal labels for this PC."}
+          {upsStatus.state === 'failed' &&
+            `ups.com thermal labels do not print through Dazzle: ${upsStatus.error}`}
+        </p>
+      )}
 
       <div className="flex items-center gap-3 mt-2">
         <div className="flex items-center gap-2">

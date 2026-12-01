@@ -1,10 +1,14 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import ServerStatus from './ServerStatus';
 import { useAppStore } from '@/store';
 
 describe('ServerStatus', () => {
+  beforeEach(() => {
+    useAppStore.setState({ upsStatus: { state: 'starting' } });
+  });
+
   it('shows starting status', () => {
     useAppStore.setState({
       serverStatus: { state: 'starting' },
@@ -157,5 +161,71 @@ describe('ServerStatus', () => {
     await user.type(input, '80abc80');
 
     expect(input).toHaveValue('8080');
+  });
+
+  it('says ups.com labels print through this Dazzle', () => {
+    useAppStore.setState({
+      serverStatus: { state: 'serving' },
+      upsStatus: { state: 'serving' },
+      config: { port: 29100, selected_printer: null },
+      autostart: 'off',
+    });
+
+    render(<ServerStatus />);
+    expect(
+      screen.getByText('ups.com thermal labels print through this Dazzle.')
+    ).toBeInTheDocument();
+  });
+
+  it('says another user prints ups.com labels for this PC', () => {
+    useAppStore.setState({
+      serverStatus: { state: 'serving' },
+      upsStatus: { state: 'standby' },
+      config: { port: 29100, selected_printer: null },
+      autostart: 'off',
+    });
+
+    render(<ServerStatus />);
+    expect(
+      screen.getByText("Another signed-in user's Dazzle prints ups.com thermal labels for this PC.")
+    ).toBeInTheDocument();
+  });
+
+  it('says ups.com labels do not print, with the error', () => {
+    useAppStore.setState({
+      serverStatus: { state: 'serving' },
+      upsStatus: { state: 'failed', error: 'Port 4349 is in use by another program' },
+      config: { port: 29100, selected_printer: null },
+      autostart: 'off',
+    });
+
+    render(<ServerStatus />);
+    expect(
+      screen.getByText(
+        'ups.com thermal labels do not print through Dazzle: Port 4349 is in use by another program'
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('shows no ups.com line while that port is starting', () => {
+    useAppStore.setState({
+      serverStatus: { state: 'serving' },
+      upsStatus: { state: 'starting' },
+      config: { port: 29100, selected_printer: null },
+      autostart: 'off',
+    });
+
+    render(<ServerStatus />);
+    expect(
+      screen.queryByText('ups.com thermal labels print through this Dazzle.')
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        "Another signed-in user's Dazzle prints ups.com thermal labels for this PC."
+      )
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/ups.com thermal labels do not print through Dazzle/)
+    ).not.toBeInTheDocument();
   });
 });
