@@ -93,6 +93,7 @@ CI also runs `npm run check` and `npm run test:run`.
 ## Releasing
 
 - Release by changing `version` in `src-tauri/tauri.conf.json` in a pull request. Its merge is the release. Never push a `v*` tag.
+- Pick the version by semantic versioning: patch for a fix, minor for a feature, major for a breaking change. "Releasing" in `README.md` says what counts as breaking.
 - Before changing a workflow file, read "Releasing" in `README.md` for the rules it must keep.
 
 ## Security & Configuration Tips
