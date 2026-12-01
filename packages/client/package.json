@@ -1,6 +1,5 @@
 {
   "name": "dazzle-zpl",
-  "version": "0.2.8",
   "description": "TypeScript client for the Dazzle ZPL print server",
   "license": "MIT",
   "repository": {

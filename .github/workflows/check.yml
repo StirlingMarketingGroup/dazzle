@@ -5,6 +5,15 @@ on:
     branches: ['main', 'master']
   pull_request:
 
+permissions:
+  contents: read
+  # dorny/paths-filter lists a pull request's files through the API.
+  pull-requests: read
+
+# This workflow uses no cache. It runs on our own boxes, so on master it must not be
+# able to write one that a later run restores.
+cache-mode: none
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
