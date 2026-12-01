@@ -221,6 +221,13 @@ The app's version lives in one place: `version` in `src-tauri/tauri.conf.json`. 
 `package.json` holds one, and the `version` in `src-tauri/Cargo.toml` is not the app's
 version.
 
+Versions follow [Semantic Versioning](https://semver.org):
+
+- **Patch**, such as 1.0.1: a fix.
+- **Minor**, such as 1.1.0: a new feature that breaks nothing.
+- **Major**, such as 2.0.0: a change that breaks something a client or an administrator
+  relies on. That is the HTTP API, the `dazzle-zpl` client, or a Group Policy value.
+
 To release, change that version in a pull request and merge it.
 `.github/workflows/release.yml` then:
 
