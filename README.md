@@ -187,7 +187,7 @@ weekly update groups.
 ### Prerequisites
 
 - [Node.js](https://nodejs.org/) 22.22.2+, 24.15.0+, or 26+
-- [Rust](https://www.rust-lang.org/tools/install) 1.77+
+- [Rust](https://www.rust-lang.org/tools/install), current stable
 - Platform-specific Tauri dependencies ([see docs](https://v2.tauri.app/start/prerequisites/))
 
 ### Setup
@@ -202,6 +202,46 @@ npm run tauri dev
 ```bash
 npm run tauri build
 ```
+
+### Releasing
+
+The app's version lives in one place: `version` in `src-tauri/tauri.conf.json`. No
+`package.json` holds one, and the `version` in `src-tauri/Cargo.toml` is not the app's
+version.
+
+To release, change that version in a pull request and merge it.
+`.github/workflows/release.yml` then:
+
+1. Creates the GitHub release and its tag `v<version>` on the merge commit.
+2. Builds the installers for every platform and uploads them to the release.
+3. Publishes the `dazzle-zpl` client to npm with the same version.
+
+When a release job fails, re-run the failed jobs from the run's page. When the failure
+needs a code change, merge the fix with the next version: a version releases only from
+the commit that holds its tag. Do not push a `v*` tag or create a release by hand: no
+workflow starts from one, and the workflow does not release a version whose tag already
+sits on another commit.
+
+Rules a workflow change must keep
+([#121](https://github.com/StirlingMarketingGroup/dazzle/issues/121)):
+
+- **Nothing pushes to `master` without a pull request.** The `master` ruleset lets no
+  app past it, so no workflow holds a key that could.
+- **A secret belongs to the `release` environment, which only `master` can use.** A
+  branch brings its own workflow files, so any pushed branch can read a secret of the
+  repo or the org. The six Apple signing secrets are still org secrets until
+  [marlin#797](https://github.com/StirlingMarketingGroup/marlin/issues/797) replaces
+  them.
+- **A workflow's token is read-only unless a job asks for more.**
+- **A job that names the `release` environment, or whose token can write, runs on a
+  GitHub-hosted runner.** Pull request code runs on our own runner boxes, and such a job
+  writes the release and the installers people download.
+- **Such a job names a third-party action by commit, never by tag.** A tag can move, and
+  the action runs with the job's secrets and token. GitHub's own `actions/*` keep their
+  tags.
+- **The release restores no cache.** A run on `master` can write the caches `master`
+  restores, so the release job says `cache-mode: write-only`, and a workflow that runs
+  on our own boxes says `cache-mode: none`.
 
 ## Related
 
