@@ -233,15 +233,14 @@ Rules a workflow change must keep
   [marlin#797](https://github.com/StirlingMarketingGroup/marlin/issues/797) replaces
   them.
 - **A workflow's token is read-only unless a job asks for more.**
-- **A job that names the `release` environment, or whose token can write, runs on a
-  GitHub-hosted runner.** Pull request code runs on our own runner boxes, and such a job
-  writes the release and the installers people download.
-- **Such a job names a third-party action by commit, never by tag.** A tag can move, and
-  the action runs with the job's secrets and token. GitHub's own `actions/*` keep their
-  tags.
-- **The release restores no cache.** A run on `master` can write the caches `master`
-  restores, so the release job says `cache-mode: write-only`, and a workflow that runs
-  on our own boxes says `cache-mode: none`.
+- **Every job runs on a GitHub-hosted runner.** The org's own runner boxes take no job
+  from a public repo. They also run the pull request code of the org's other repos, so
+  no job that writes a release belongs on them.
+- **A job that names the `release` environment, or whose token can write, names a
+  third-party action by commit, never by tag.** A tag can move, and the action runs with
+  the job's secrets and token. GitHub's own `actions/*` keep their tags.
+- **The release restores no cache.** Any run on `master` can write the caches `master`
+  restores, so the release job says `cache-mode: write-only`.
 
 ## Related
 

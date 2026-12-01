@@ -60,14 +60,14 @@ jobs:
     # Only master can use the "release" environment. A secret this job needs goes there,
     # never in the repo's or the org's secrets, which any pushed branch can read. The
     # APPLE_* secrets are the exception for now: see "Releasing" in README.md.
-    # Every runner is GitHub-hosted: pull request code runs on our own boxes, and this
-    # job's token writes the installers people download. For the same reason it names
-    # a third-party action by commit: a tag can move.
+    # Every runner is GitHub-hosted: the org's own runner boxes run other repos' pull
+    # request code, and this job's token writes the installers people download. For the
+    # same reason it names a third-party action by commit: a tag can move.
     environment:
       name: release
       deployment: false
-    # The release restores no cache: a job on our own boxes can write master's caches.
-    # It still saves them, and a pull request's dry run starts from those.
+    # The release restores no cache: any job that runs on master can write master's
+    # caches. It still saves them, and a pull request's dry run starts from those.
     cache-mode: write-only
     strategy:
       fail-fast: false
