@@ -10,45 +10,21 @@ permissions:
   # dorny/paths-filter lists a pull request's files through the API.
   pull-requests: read
 
-# This workflow uses no cache. It runs on our own boxes, so on master it must not be
-# able to write one that a later run restores.
-cache-mode: none
-
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A new push to a pull request replaces its run. Each push to master has a group of
+  # its own, so every master run finishes and can save the Rust cache.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint-typecheck-rust:
-    runs-on: [self-hosted, medium, speed-fast]
+    # GitHub-hosted: the org's own runner boxes take no job from a public repo.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-
-      - name: Install Rust toolchain
-        shell: bash
-        run: |
-          if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-          fi
-          # Runners on one machine share ~/.rustup. Two jobs that update it at once leave a
-          # toolchain that no later update can install over. So update under a lock, and
-          # reinstall when the update fails.
-          (
-            flock 9
-            "$HOME/.cargo/bin/rustup" toolchain install stable --profile minimal || {
-              "$HOME/.cargo/bin/rustup" toolchain uninstall stable
-              "$HOME/.cargo/bin/rustup" toolchain install stable --profile minimal
-            }
-          ) 9>"$HOME/.rustup/install.lock"
-          "$HOME/.cargo/bin/rustup" default stable
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-
-      - name: Setup persistent cargo target dir
-        run: |
-          echo "CARGO_TARGET_DIR=$HOME/.cache/cargo-target/dazzle-check" >> $GITHUB_ENV
-          mkdir -p "$HOME/.cache/cargo-target/dazzle-check"
 
       - name: Detect files requiring checks
         id: changes
@@ -71,11 +47,38 @@ jobs:
         if: steps.changes.outputs.check != 'true'
         run: echo "No relevant changes detected. Skipping lint/typecheck/rust checks."
 
+      - name: Install Rust toolchain
+        if: steps.changes.outputs.check == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache the Rust build
+        if: steps.changes.outputs.check == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          # A pull request restores master's cache. A cache it saved would serve only its
+          # own later pushes, so only master saves one.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Install system dependencies (Ubuntu)
+        if: steps.changes.outputs.check == 'true'
+        # What `cargo check` of a Tauri app needs to find.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            pkg-config
+
       - name: Setup Node.js
         if: steps.changes.outputs.check == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: 24
+          cache: npm
 
       - name: Install dependencies
         if: steps.changes.outputs.check == 'true'
