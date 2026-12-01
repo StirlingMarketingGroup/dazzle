@@ -7,8 +7,6 @@ on:
 
 permissions:
   contents: read
-  # dorny/paths-filter lists a pull request's files through the API.
-  pull-requests: read
 
 concurrency:
   # A new push to a pull request replaces its run. Each push to master has a group of
@@ -17,42 +15,19 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Every pull request runs every check. `npm run check` formats and lints every file,
+  # so no change is outside it.
   lint-typecheck-rust:
     # GitHub-hosted: the org's own runner boxes take no job from a public repo.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Detect files requiring checks
-        id: changes
-        uses: dorny/paths-filter@v4
-        with:
-          filters: |
-            check:
-              - 'package.json'
-              - 'package-lock.json'
-              - 'tsconfig.json'
-              - 'tsconfig.node.json'
-              - 'eslint.config.cjs'
-              - 'vite.config.ts'
-              - 'src/**'
-              - 'src-tauri/**'
-              - 'packages/**'
-              - '.github/workflows/check.yml'
-
-      - name: Skip checks
-        if: steps.changes.outputs.check != 'true'
-        run: echo "No relevant changes detected. Skipping lint/typecheck/rust checks."
 
       - name: Install Rust toolchain
-        if: steps.changes.outputs.check == 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache the Rust build
-        if: steps.changes.outputs.check == 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
@@ -61,7 +36,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Install system dependencies (Ubuntu)
-        if: steps.changes.outputs.check == 'true'
         # What `cargo check` of a Tauri app needs to find.
         run: |
           sudo apt-get update
@@ -74,18 +48,15 @@ jobs:
             pkg-config
 
       - name: Setup Node.js
-        if: steps.changes.outputs.check == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
 
       - name: Install dependencies
-        if: steps.changes.outputs.check == 'true'
         run: npm ci
 
       - name: Run checks
-        if: steps.changes.outputs.check == 'true'
         run: |
           npm run check
           npm run test:run
