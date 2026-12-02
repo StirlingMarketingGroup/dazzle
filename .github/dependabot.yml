@@ -1,6 +1,10 @@
 version: 2
 
-# Tauri requires matching major/minor versions across its npm and Cargo packages.
+# The Tauri CLI builds only when `@tauri-apps/api` and the tauri crate are on the same
+# major and minor version, so one group holds both sides. Dependabot updates one crate
+# at a time, and `tauri` and `tauri-build` move to a new minor only together. So for a
+# new minor of tauri, this group's pull request holds the npm side alone and fails the
+# dry-run build. "Dependency updates" in README.md says how to finish it.
 multi-ecosystem-groups:
   tauri:
     schedule:

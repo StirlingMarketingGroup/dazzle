@@ -189,12 +189,27 @@ TypeScript 6.1+ and ESLint 10+ are excluded while the current lint plugins do no
 support them. Revisit the explicit version exclusions in `.github/dependabot.yml`
 when typescript-eslint and eslint-plugin-react add support.
 
-Tauri's npm packages and Rust crates update together in a weekly `tauri`
-cross-ecosystem PR because the CLI requires matching major/minor versions for
-`@tauri-apps/api` and each frontend plugin's Rust counterpart. Their patch versions
-can differ. Tauri major upgrades require a coordinated migration and are excluded
-from these automatic updates. Other npm and Cargo packages keep their existing
-weekly update groups.
+The Tauri CLI builds only when `@tauri-apps/api` and the `tauri` crate are on the same
+major and minor version. The same holds for each plugin's npm package and its crate.
+Patch versions can differ. So Dependabot puts the Tauri updates of both sides in one
+weekly `tauri` pull request.
+
+That pull request cannot move the `tauri` crate to a new minor
+([#131](https://github.com/StirlingMarketingGroup/dazzle/issues/131)). Dependabot
+updates one crate at a time. `tauri` and `tauri-build` each pin the crates under them,
+such as `tauri-utils`, to one minor, so neither moves to a new minor alone. The pull
+request then holds the npm side alone. Its dry-run build fails with "Found version
+mismatched Tauri packages" and names the pair that differs. To finish it, on that pull
+request's branch:
+
+1. Set `tauri` in `src-tauri/Cargo.toml` to the minor that `@tauri-apps/api` is now on,
+   such as `2.14.0`.
+2. Run `cargo check` in `src-tauri`. Cargo moves `tauri-build` and the rest of the
+   crate family in `Cargo.lock`.
+3. Commit both files and push.
+
+A Tauri major upgrade needs a migration, so the group leaves it out. Other npm and
+Cargo packages keep their own weekly groups.
 
 ### Prerequisites
 

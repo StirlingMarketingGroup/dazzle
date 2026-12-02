@@ -360,9 +360,13 @@ jobs:
         id: changes
         uses: dorny/paths-filter@v4
         with:
+          # The npm packages count: the Tauri CLI refuses to build when `@tauri-apps/api`
+          # and the tauri crate differ in minor version (#131).
           filters: |
             bundle:
               - 'src-tauri/**'
+              - 'package.json'
+              - 'package-lock.json'
               - '.github/workflows/release.yml'
 
   release-dry-run:
