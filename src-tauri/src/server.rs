@@ -25,11 +25,20 @@ pub struct PrintJob {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum JobStatus {
+    /// Dazzle is handing the job to the system's print queue, or the job waits
+    /// in that queue and nothing looks wrong.
     Printing,
+    /// It printed. On Windows the print queue said so. On macOS and Linux `lp` took it.
     Completed,
+    /// It is still in the Windows print queue, and the queue reports a problem or
+    /// the job has waited too long (`STUCK_AFTER`). `error` holds the reason.
+    /// It can still become `Completed` or `Failed`.
+    Stuck,
+    /// The print queue refused the job, or someone deleted it from the queue
+    /// before it printed. `error` holds the reason.
     Failed,
 }
 
@@ -97,7 +106,9 @@ pub async fn chosen_printer(state: &Arc<crate::AppState>) -> Result<Option<Strin
 }
 
 /// Send `data` to `printer` and record the job in the window's list.
-/// The returned job is Completed, or Failed with its error.
+/// The returned job is `Failed` with its error when the print queue refused it;
+/// `Completed` when the system gives no job to follow; otherwise still `Printing`,
+/// and a thread follows it in the print queue.
 pub async fn run_print_job(
     state: &Arc<crate::AppState>,
     printer: String,
@@ -115,6 +126,14 @@ pub async fn run_print_job(
         error: None,
     };
 
+    {
+        let mut jobs = state
+            .print_jobs
+            .write()
+            .unwrap_or_else(|err| err.into_inner());
+        jobs.insert(0, job.clone());
+        jobs.truncate(100);
+    }
     state.app_handle.emit("print-job", &job).ok();
 
     // Run blocking print operation off the async runtime
@@ -123,26 +142,123 @@ pub async fn run_print_job(
         .unwrap_or_else(|e| Err(format!("Print task panicked: {e}")));
 
     match print_result {
-        Ok(()) => {
+        Ok(None) => {
             job.status = JobStatus::Completed;
-            log::info!("Printed to {}", job.printer);
+            store_job(state, &job);
         }
         Err(e) => {
             job.status = JobStatus::Failed;
-            job.error = Some(e.clone());
-            log::error!("Print failed for {}: {e}", job.printer);
+            job.error = Some(e);
+            store_job(state, &job);
+        }
+        Ok(Some(queued)) => {
+            log::info!("Sent to the print queue of {}", job.printer);
+            let state = state.clone();
+            let job = job.clone();
+            std::thread::spawn(move || follow_queued_job(state, job, queued));
         }
     }
 
-    // Store job
-    if let Ok(mut jobs) = state.print_jobs.write() {
-        jobs.insert(0, job.clone());
-        jobs.truncate(100);
+    job
+}
+
+/// A job that has waited this long in the print queue shows as stuck.
+const STUCK_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long one look at a job in the print queue waits for news of it.
+const QUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+/// The same for a stuck job. The watch still wakes the look at once when the queue reports a change.
+const STUCK_QUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The status and the reason a job shows for what the print queue says of it.
+/// `waited` is how long the job has waited since it last moved up the queue or
+/// the queue last reported a problem.
+fn status_in_queue(
+    queue: printing::QueueState,
+    waited: std::time::Duration,
+) -> (JobStatus, Option<String>) {
+    match queue {
+        printing::QueueState::Printed => (JobStatus::Completed, None),
+        printing::QueueState::Cancelled => (
+            JobStatus::Failed,
+            Some("Cancelled in the print queue".to_string()),
+        ),
+        printing::QueueState::Waiting {
+            problem: Some(problem),
+            ..
+        } => (JobStatus::Stuck, Some(problem.to_string())),
+        printing::QueueState::Waiting { problem: None, .. } if waited >= STUCK_AFTER => (
+            JobStatus::Stuck,
+            Some("Still in the print queue".to_string()),
+        ),
+        printing::QueueState::Waiting { problem: None, .. } => (JobStatus::Printing, None),
+    }
+}
+
+/// Record a job's new status and reason: in the window's list, in the log, and
+/// in the window. A repeat of the stored ones does nothing. False when the list
+/// no longer holds the job: 100 newer jobs pushed it out.
+fn store_job(state: &crate::AppState, job: &PrintJob) -> bool {
+    {
+        let mut jobs = state
+            .print_jobs
+            .write()
+            .unwrap_or_else(|err| err.into_inner());
+        let Some(stored) = jobs.iter_mut().find(|stored| stored.id == job.id) else {
+            return false;
+        };
+        if stored.status == job.status && stored.error == job.error {
+            return true;
+        }
+        *stored = job.clone();
     }
 
-    state.app_handle.emit("print-job", &job).ok();
+    let reason = job.error.as_deref().unwrap_or_default();
+    match job.status {
+        JobStatus::Completed => log::info!("Printed to {}", job.printer),
+        JobStatus::Stuck => log::warn!("Not printed on {}: {reason}", job.printer),
+        JobStatus::Failed => log::error!("Print failed for {}: {reason}", job.printer),
+        JobStatus::Printing => {}
+    }
 
-    job
+    state.app_handle.emit("print-job", job).ok();
+    true
+}
+
+/// Follow a job in the print queue until it prints or someone deletes it,
+/// and keep the window's list current.
+fn follow_queued_job(
+    state: Arc<crate::AppState>,
+    mut job: PrintJob,
+    mut queued: printing::QueuedJob,
+) {
+    let mut last_position = None;
+    let mut waiting_since = std::time::Instant::now();
+    loop {
+        let queue = queued.wait(if job.status == JobStatus::Stuck {
+            STUCK_QUEUE_WAIT
+        } else {
+            QUEUE_WAIT
+        });
+        if let printing::QueueState::Waiting { position, problem } = &queue {
+            // A job that moves up the queue is not stuck: a batch of labels waits its turn.
+            if let Some(position) = *position {
+                if last_position.is_some_and(|last| position < last) {
+                    waiting_since = std::time::Instant::now();
+                }
+                last_position = Some(position);
+            }
+            // And when a reported problem clears, the job gets the full wait again.
+            if problem.is_some() {
+                waiting_since = std::time::Instant::now();
+            }
+        }
+        (job.status, job.error) = status_in_queue(queue, waiting_since.elapsed());
+        if !store_job(&state, &job)
+            || matches!(job.status, JobStatus::Completed | JobStatus::Failed)
+        {
+            return;
+        }
+    }
 }
 
 async fn print_handler(
@@ -508,6 +624,78 @@ mod tests {
             })
             .unwrap(),
             serde_json::json!({"state": "failed", "error": "Port 29100 is in use by another program"})
+        );
+    }
+
+    #[test]
+    fn status_in_queue_printed_is_completed() {
+        assert_eq!(
+            status_in_queue(printing::QueueState::Printed, std::time::Duration::ZERO),
+            (JobStatus::Completed, None)
+        );
+    }
+
+    #[test]
+    fn status_in_queue_cancelled_is_failed() {
+        assert_eq!(
+            status_in_queue(printing::QueueState::Cancelled, std::time::Duration::ZERO),
+            (
+                JobStatus::Failed,
+                Some("Cancelled in the print queue".to_string())
+            )
+        );
+    }
+
+    #[test]
+    fn status_in_queue_a_problem_is_stuck_at_once() {
+        assert_eq!(
+            status_in_queue(
+                printing::QueueState::Waiting {
+                    position: Some(1),
+                    problem: Some("Printer offline"),
+                },
+                std::time::Duration::ZERO,
+            ),
+            (JobStatus::Stuck, Some("Printer offline".to_string()))
+        );
+    }
+
+    #[test]
+    fn status_in_queue_waiting_too_long_is_stuck() {
+        assert_eq!(
+            status_in_queue(
+                printing::QueueState::Waiting {
+                    position: Some(2),
+                    problem: None,
+                },
+                STUCK_AFTER,
+            ),
+            (
+                JobStatus::Stuck,
+                Some("Still in the print queue".to_string())
+            )
+        );
+    }
+
+    #[test]
+    fn status_in_queue_waiting_is_printing() {
+        assert_eq!(
+            status_in_queue(
+                printing::QueueState::Waiting {
+                    position: Some(1),
+                    problem: None,
+                },
+                STUCK_AFTER - std::time::Duration::from_secs(1),
+            ),
+            (JobStatus::Printing, None)
+        );
+    }
+
+    #[test]
+    fn stuck_serializes_to_stuck() {
+        assert_eq!(
+            serde_json::to_value(JobStatus::Stuck).unwrap(),
+            serde_json::json!("stuck")
         );
     }
 }

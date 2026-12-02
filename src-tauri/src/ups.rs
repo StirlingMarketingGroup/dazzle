@@ -111,10 +111,11 @@ async fn print(
     };
 
     let job = server::run_print_job(&state, printer, data).await;
-    match job.error {
-        Some(cause) => (StatusCode::OK, result_line("FAILED", &job.printer, &cause)),
-        None => (StatusCode::OK, result_line("OK", &job.printer, "")),
+    if matches!(job.status, server::JobStatus::Failed) {
+        let cause = job.error.unwrap_or_default();
+        return (StatusCode::OK, result_line("FAILED", &job.printer, &cause));
     }
+    (StatusCode::OK, result_line("OK", &job.printer, ""))
 }
 
 /// The label from the body of the app's /print: the `labelBytes` field, in base64.
