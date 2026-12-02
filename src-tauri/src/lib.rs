@@ -1,6 +1,8 @@
 mod autostart;
 mod commands;
 mod config;
+#[cfg(target_os = "windows")]
+mod notification_click;
 mod policy;
 mod printing;
 mod server;
@@ -13,6 +15,7 @@ use tauri::{Emitter, Manager};
 pub struct AppState {
     pub config: RwLock<config::AppConfig>,
     pub print_jobs: RwLock<Vec<server::PrintJob>>,
+    pub shown_problems: std::sync::Mutex<server::ShownProblems>,
     pub server_handle: tokio::sync::Mutex<Option<server::ServerHandle>>,
     pub server_status: RwLock<server::ServerStatus>,
     pub ups_status: RwLock<server::ServerStatus>,
@@ -232,7 +235,7 @@ fn show_window(app: &tauri::AppHandle) {
 
 fn toggle_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        if window.is_visible().unwrap_or(false) {
+        if window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false) {
             let _ = window.hide();
         } else {
             show_window(app);
@@ -294,6 +297,7 @@ pub fn run() {
             let state = Arc::new(AppState {
                 config: RwLock::new(cfg),
                 print_jobs: RwLock::new(Vec::new()),
+                shown_problems: std::sync::Mutex::new(server::ShownProblems::default()),
                 server_handle: tokio::sync::Mutex::new(None),
                 server_status: RwLock::new(server::ServerStatus::Starting),
                 ups_status: RwLock::new(server::ServerStatus::Starting),
@@ -302,13 +306,10 @@ pub fn run() {
 
             app.manage(state.clone());
 
-            // The window starts hidden on Windows, so a click on a notification opens it.
+            // Dazzle's window starts hidden on Windows, so a click on a notification opens it.
             #[cfg(target_os = "windows")]
-            {
-                use tauri_plugin_notification::NotificationExt;
-                let handle = app.handle().clone();
-                app.notification()
-                    .on_action(move |_| show_window(&handle))?;
+            if let Err(error) = notification_click::register(app.handle()) {
+                log::warn!("A click on a notification will not open the window: {error}");
             }
 
             setup_tray(app)?;

@@ -7,11 +7,12 @@ Dazzle is a ZPL print server for thermal label printers. It is a Tauri desktop a
 - **Frontend, `src/`** (React + TypeScript). `App.tsx` is the main layout. Components are in `src/components/` (PascalCase `.tsx`, each with its test beside it), state is in `src/store/index.ts` (Zustand), and types are in `src/types/index.ts`.
 - **Styles.** `src/index.css` with Tailwind 4. The theme is the `@theme` block in that file, and `vite.config.ts` loads Tailwind.
 - **Backend, `src-tauri/src/`** (Rust, Tauri 2):
-  - `main.rs` is the entry point. `lib.rs` sets up the app, the tray icon and the plugins. On Windows, a click on a notification while it is on screen opens the window.
+  - `main.rs` is the entry point. `lib.rs` sets up the app, the tray icon and the plugins.
   - `commands.rs` holds the Tauri commands: printers and the printer choice, the config, the server's status and restart, launch at login, and the print log.
-  - `server.rs` is the HTTP print server (Axum). It also keeps the job list the window shows, and on Windows it follows each job in the print queue until it prints or someone deletes it. A job that gets stuck there shows a desktop notification, once for each problem on a printer and again for a label sent 10 minutes or more after the last stuck one.
+  - `server.rs` is the HTTP print server (Axum). It also keeps the job list the window shows, and on Windows it follows each job in the print queue until it prints or someone deletes it. A job that gets stuck there shows a desktop notification, then none for the same problem on that printer for 10 minutes or until the printer prints.
   - `ups.rs` answers as the UPS Thermal Printing app's local server on port 4349, so ups.com thermal labels print through Dazzle. `ups_label_window.html` is the page it serves to ups.com's pop-up.
   - `printing.rs` finds printers and sends raw bytes: `lp -o raw` on macOS and Linux, the raw spool API on Windows. On Windows it says what the print queue did with a sent job (`QueuedJob`). It also picks the printer for a job that names none (`choice`): the Group Policy printer, then the user's saved one if it is installed, then one that looks like a ZPL printer, then the system default.
+  - `notification_click.rs` makes a click on a notification open the window on Windows, also later from the notification center. Windows calls the COM class it registers.
   - `config.rs` is the saved config. `policy.rs` reads the settings an administrator sets through Group Policy, and `autostart.rs` is "launch at login". Both act on Windows only.
 - **Config files.** `src-tauri/tauri.conf.json` (it also holds the app's version), `src-tauri/capabilities/`, `src-tauri/Cargo.toml` and `package.json`.
 - **Client library, `packages/client/`.** The release publishes it to npm as `dazzle-zpl`.
