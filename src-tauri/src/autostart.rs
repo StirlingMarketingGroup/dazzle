@@ -18,13 +18,13 @@ pub enum Autostart {
 
 #[cfg(target_os = "windows")]
 mod platform {
+    use windows::core::HSTRING;
     use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
     use windows::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
         RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE,
         REG_OPTION_NON_VOLATILE, REG_SZ,
     };
-    use windows::core::HSTRING;
 
     const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
     const POLICY_RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run";
@@ -75,9 +75,8 @@ mod platform {
     pub fn enable() -> Result<(), String> {
         let value = exe_path()?;
         let wide: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
-        let bytes: &[u8] = unsafe {
-            std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2)
-        };
+        let bytes: &[u8] =
+            unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
 
         unsafe {
             let mut hkey = Default::default();
@@ -106,8 +105,7 @@ mod platform {
         unsafe {
             let mut hkey = Default::default();
             let subkey = HSTRING::from(RUN_KEY);
-            let status =
-                RegOpenKeyExW(HKEY_CURRENT_USER, &subkey, None, KEY_WRITE, &mut hkey);
+            let status = RegOpenKeyExW(HKEY_CURRENT_USER, &subkey, None, KEY_WRITE, &mut hkey);
             if status == ERROR_FILE_NOT_FOUND {
                 return Ok(()); // Key doesn't exist, so it's already disabled
             }
