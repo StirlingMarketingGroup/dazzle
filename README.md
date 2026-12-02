@@ -135,7 +135,7 @@ await fetch('http://localhost:29100/print', {
 - `413` — body too large (max 10 MB)
 - `500` — print command failed
 
-A `200` does not mean the label came out. On Windows, Dazzle follows the job in the print queue, and its window shows what happened: printed, stuck with the reason Windows gives (such as "Printer offline"), or cancelled. A stuck job also shows a desktop notification, once for each problem on a printer: 50 labels sent to a paused printer show one. While the problem lasts, a label sent 10 minutes or more after the last stuck one shows it again. A click on the notification while it is on screen opens Dazzle's window. On macOS and Linux, Dazzle does not follow a job after `lp` takes it.
+A `200` does not mean the label came out. On Windows, Dazzle follows the job in the print queue, and its window shows what happened: printed, stuck with the reason Windows gives (such as "Printer offline"), or cancelled. A stuck job also shows a desktop notification. After one, Dazzle stays silent about the same problem on that printer for 10 minutes, so 50 labels sent to a paused printer show one. A label that prints ends the wait: the printer's next problem shows at once. A click on the notification opens Dazzle's window, also later from the Windows notification center. On macOS and Linux, Dazzle does not follow a job after `lp` takes it.
 
 ### `GET /status`
 
