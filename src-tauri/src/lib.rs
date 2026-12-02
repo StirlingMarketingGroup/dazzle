@@ -121,7 +121,11 @@ fn create_status_icon(
     let cx = width as f64 - total_r - margin;
     let cy = height as f64 - total_r - margin;
 
-    let fill = if running { COLOR_RUNNING } else { COLOR_STOPPED };
+    let fill = if running {
+        COLOR_RUNNING
+    } else {
+        COLOR_STOPPED
+    };
 
     for y in 0..height {
         for x in 0..width {
