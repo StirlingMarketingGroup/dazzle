@@ -194,11 +194,33 @@ fn status_in_queue(
     }
 }
 
+/// A label sent this long after the last stuck one shows the notification
+/// again: a problem that lasts overnight still tells the person who prints
+/// in the morning.
+const NOTIFY_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Whether a job's new status shows a notification: the job is stuck, and
+/// no other job on that printer, sent later or less than
+/// `NOTIFY_AGAIN_AFTER` earlier, is stuck with the same reason.
+/// So 50 labels sent to a paused printer show one notification, and a
+/// label sent long after the last stuck one shows it again.
+fn notifies(jobs: &[PrintJob], job: &PrintJob) -> bool {
+    job.status == JobStatus::Stuck
+        && !jobs.iter().any(|other| {
+            other.id != job.id
+                && other.printer == job.printer
+                && other.status == JobStatus::Stuck
+                && other.error == job.error
+                && other.timestamp + NOTIFY_AGAIN_AFTER.as_secs() > job.timestamp
+        })
+}
+
 /// Record a job's new status and reason: in the window's list, in the log, and
-/// in the window. A repeat of the stored ones does nothing. False when the list
-/// no longer holds the job: 100 newer jobs pushed it out.
+/// in the window. A job that gets stuck also shows a desktop notification when
+/// `notifies` says so. A repeat of the stored ones does nothing. False when the
+/// list no longer holds the job: 100 newer jobs pushed it out.
 fn store_job(state: &crate::AppState, job: &PrintJob) -> bool {
-    {
+    let notify = {
         let mut jobs = state
             .print_jobs
             .write()
@@ -210,7 +232,8 @@ fn store_job(state: &crate::AppState, job: &PrintJob) -> bool {
             return true;
         }
         *stored = job.clone();
-    }
+        notifies(&jobs, job)
+    };
 
     let reason = job.error.as_deref().unwrap_or_default();
     match job.status {
@@ -221,6 +244,17 @@ fn store_job(state: &crate::AppState, job: &PrintJob) -> bool {
     }
 
     state.app_handle.emit("print-job", job).ok();
+
+    if notify {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = state
+            .app_handle
+            .notification()
+            .builder()
+            .title("Label not printed")
+            .body(format!("{}: {reason}", job.printer))
+            .show();
+    }
     true
 }
 
@@ -689,6 +723,108 @@ mod tests {
             ),
             (JobStatus::Printing, None)
         );
+    }
+
+    fn job(id: &str, printer: &str, status: JobStatus, error: Option<&str>) -> PrintJob {
+        PrintJob {
+            id: id.to_string(),
+            printer: printer.to_string(),
+            timestamp: 0,
+            status,
+            zpl_preview: None,
+            error: error.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn notifies_for_the_first_stuck_job_on_a_printer() {
+        let jobs = vec![job("1", "Zebra", JobStatus::Stuck, Some("Printer paused"))];
+        assert!(notifies(&jobs, &jobs[0]));
+    }
+
+    #[test]
+    fn notifies_once_for_a_batch() {
+        let mut jobs: Vec<PrintJob> = (1..=50)
+            .map(|id| job(&id.to_string(), "Zebra", JobStatus::Printing, None))
+            .collect();
+        let mut shown = 0;
+        for i in 0..jobs.len() {
+            jobs[i].status = JobStatus::Stuck;
+            jobs[i].error = Some("Printer paused".to_string());
+            if notifies(&jobs, &jobs[i]) {
+                shown += 1;
+            }
+        }
+        assert_eq!(shown, 1);
+    }
+
+    #[test]
+    fn notifies_when_the_reason_differs() {
+        let jobs = vec![
+            job("1", "Zebra", JobStatus::Stuck, Some("Printer paused")),
+            job("2", "Zebra", JobStatus::Stuck, Some("Printer offline")),
+        ];
+        assert!(notifies(&jobs, &jobs[1]));
+    }
+
+    #[test]
+    fn notifies_on_another_printer() {
+        let jobs = vec![
+            job("1", "Zebra", JobStatus::Stuck, Some("Printer offline")),
+            job("2", "Brother", JobStatus::Stuck, Some("Printer offline")),
+        ];
+        assert!(notifies(&jobs, &jobs[1]));
+    }
+
+    #[test]
+    fn notifies_again_after_the_printer_printed() {
+        let jobs = vec![
+            job("1", "Zebra", JobStatus::Completed, None),
+            job("2", "Zebra", JobStatus::Stuck, Some("Printer paused")),
+        ];
+        assert!(notifies(&jobs, &jobs[1]));
+    }
+
+    #[test]
+    fn notifies_again_for_a_label_sent_long_after_the_last_stuck_one() {
+        let wait = NOTIFY_AGAIN_AFTER.as_secs();
+        let mut jobs = vec![
+            job("1", "Zebra", JobStatus::Stuck, Some("Printer paused")),
+            job("2", "Zebra", JobStatus::Stuck, Some("Printer paused")),
+        ];
+
+        jobs[1].timestamp = wait - 1;
+        assert!(!notifies(&jobs, &jobs[1]));
+
+        jobs[1].timestamp = wait;
+        assert!(notifies(&jobs, &jobs[1]));
+    }
+
+    #[test]
+    fn notifies_not_for_an_old_job_when_a_newer_one_shows_the_problem() {
+        let mut jobs = vec![
+            job("1", "Zebra", JobStatus::Stuck, Some("Printer paused")),
+            job("2", "Zebra", JobStatus::Stuck, Some("Printer paused")),
+        ];
+        jobs[1].timestamp = NOTIFY_AGAIN_AFTER.as_secs() * 6;
+        assert!(!notifies(&jobs, &jobs[0]));
+    }
+
+    #[test]
+    fn notifies_only_for_a_stuck_job() {
+        let printing = vec![job("1", "Zebra", JobStatus::Printing, None)];
+        assert!(!notifies(&printing, &printing[0]));
+
+        let completed = vec![job("1", "Zebra", JobStatus::Completed, None)];
+        assert!(!notifies(&completed, &completed[0]));
+
+        let failed = vec![job(
+            "1",
+            "Zebra",
+            JobStatus::Failed,
+            Some("Cancelled in the print queue"),
+        )];
+        assert!(!notifies(&failed, &failed[0]));
     }
 
     #[test]

@@ -14,6 +14,7 @@ A lightweight, open-source Tauri desktop app for printing ZPL directly to therma
 - System tray with status indicator
 - Auto-start on login (optional)
 - Print queue/history view
+- On Windows, a desktop notification when a label gets stuck in the print queue
 - Configurable port (default: 29100)
 - Prints thermal labels from ups.com with no UPS app installed
 
@@ -134,7 +135,7 @@ await fetch('http://localhost:29100/print', {
 - `413` — body too large (max 10 MB)
 - `500` — print command failed
 
-A `200` does not mean the label came out. On Windows, Dazzle follows the job in the print queue, and its window shows what happened: printed, stuck with the reason Windows gives (such as "Printer offline"), or cancelled. On macOS and Linux, Dazzle does not follow a job after `lp` takes it.
+A `200` does not mean the label came out. On Windows, Dazzle follows the job in the print queue, and its window shows what happened: printed, stuck with the reason Windows gives (such as "Printer offline"), or cancelled. A stuck job also shows a desktop notification, once for each problem on a printer: 50 labels sent to a paused printer show one. While the problem lasts, a label sent 10 minutes or more after the last stuck one shows it again. A click on the notification while it is on screen opens Dazzle's window. On macOS and Linux, Dazzle does not follow a job after `lp` takes it.
 
 ### `GET /status`
 
