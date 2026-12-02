@@ -7,7 +7,7 @@ export interface PrintJob {
   id: string;
   printer: string;
   timestamp: number;
-  status: 'printing' | 'completed' | 'failed';
+  status: 'printing' | 'completed' | 'stuck' | 'failed';
   zpl_preview?: string;
   error?: string;
 }

@@ -37,8 +37,8 @@
                 'The label did not print: ' + (line.split('&cause=')[1] || 'Dazzle did not answer')
               );
             } else if (!failed) {
-              show('Printed.');
-              // ups.com leaves this window open, so close it once every label has printed.
+              show('Sent to the printer.');
+              // ups.com leaves this window open, so close it once the print queue has every label.
               if (labels.length === 0) {
                 closing = setTimeout(function () {
                   window.close();

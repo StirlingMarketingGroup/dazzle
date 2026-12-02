@@ -66,7 +66,7 @@ mod platform {
     }
 
     /// Send raw bytes to a printer using `lp -o raw` (macOS/Linux).
-    pub fn send_raw(printer: &str, data: &[u8]) -> Result<(), String> {
+    pub fn send_raw(printer: &str, data: &[u8]) -> Result<Option<QueuedJob>, String> {
         use std::io::Write;
 
         let mut child = Command::new("lp")
@@ -89,12 +89,21 @@ mod platform {
             .map_err(|e| format!("Failed to wait for lp: {e}"))?;
 
         if output.status.success() {
-            Ok(())
+            Ok(None)
         } else {
             Err(format!(
                 "lp failed: {}",
                 String::from_utf8_lossy(&output.stderr)
             ))
+        }
+    }
+
+    /// `lp` hands the job to CUPS and Dazzle does not follow it there, so no value of this type exists.
+    pub enum QueuedJob {}
+
+    impl QueuedJob {
+        pub fn wait(&mut self, _timeout: std::time::Duration) -> super::QueueState {
+            match *self {}
         }
     }
 }
@@ -106,12 +115,25 @@ mod platform {
     use super::Printer;
     use std::ffi::c_void;
     use windows::core::{HSTRING, PCWSTR, PWSTR};
-    use windows::Win32::Graphics::Printing::{
-        ClosePrinter, EndDocPrinter, EndPagePrinter, EnumPrintersW, GetDefaultPrinterW,
-        OpenPrinterW, StartDocPrinterW, StartPagePrinter, WritePrinter, DOC_INFO_1W,
-        PRINTER_ATTRIBUTE_WORK_OFFLINE, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL,
-        PRINTER_HANDLE, PRINTER_INFO_2W, PRINTER_STATUS_OFFLINE,
+    use windows::Win32::Foundation::{
+        GetLastError, ERROR_INVALID_PARAMETER, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
+    use windows::Win32::Graphics::Printing::{
+        ClosePrinter, EndDocPrinter, EndPagePrinter, EnumPrintersW,
+        FindClosePrinterChangeNotification, FindFirstPrinterChangeNotification,
+        FindNextPrinterChangeNotification, FreePrinterNotifyInfo, GetDefaultPrinterW, GetJobW,
+        GetPrinterW, OpenPrinterW, StartDocPrinterW, StartPagePrinter, WritePrinter, DOC_INFO_1W,
+        JOB_INFO_1W, JOB_NOTIFY_FIELD_STATUS, JOB_NOTIFY_TYPE, JOB_STATUS_BLOCKED_DEVQ,
+        JOB_STATUS_DELETED, JOB_STATUS_DELETING, JOB_STATUS_ERROR, JOB_STATUS_OFFLINE,
+        JOB_STATUS_PAPEROUT, JOB_STATUS_PAUSED, JOB_STATUS_PRINTED, JOB_STATUS_USER_INTERVENTION,
+        PRINTER_ATTRIBUTE_WORK_OFFLINE, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL,
+        PRINTER_HANDLE, PRINTER_INFO_2W, PRINTER_NOTIFY_INFO, PRINTER_NOTIFY_INFO_DATA,
+        PRINTER_NOTIFY_INFO_DISCARDED, PRINTER_NOTIFY_OPTIONS, PRINTER_NOTIFY_OPTIONS_TYPE,
+        PRINTER_STATUS_DOOR_OPEN, PRINTER_STATUS_ERROR, PRINTER_STATUS_NOT_AVAILABLE,
+        PRINTER_STATUS_OFFLINE, PRINTER_STATUS_PAPER_JAM, PRINTER_STATUS_PAPER_OUT,
+        PRINTER_STATUS_PAUSED, PRINTER_STATUS_USER_INTERVENTION,
+    };
+    use windows::Win32::System::Threading::WaitForSingleObject;
 
     /// Discover printers via the Win32 `EnumPrintersW` API.
     pub fn discover() -> Result<Vec<Printer>, String> {
@@ -182,8 +204,312 @@ mod platform {
         Ok(printers)
     }
 
+    /// The spooler's reports of every status a printer's jobs get.
+    ///
+    /// A read of the queue cannot tell a printed job from a deleted one: both leave
+    /// the queue within milliseconds. The spooler reports `JOB_STATUS_PRINTED` before
+    /// it removes a printed job, and `JOB_STATUS_DELETING` alone for a deleted one.
+    struct Watch {
+        printer: PRINTER_HANDLE,
+        changes: HANDLE,
+    }
+
+    impl Watch {
+        fn start(printer: &HSTRING) -> Option<Watch> {
+            let mut handle = PRINTER_HANDLE::default();
+            unsafe { OpenPrinterW(PCWSTR(printer.as_ptr()), &mut handle, None) }.ok()?;
+
+            let mut field = JOB_NOTIFY_FIELD_STATUS as u16;
+            let mut job_fields = PRINTER_NOTIFY_OPTIONS_TYPE {
+                Type: JOB_NOTIFY_TYPE as u16,
+                Count: 1,
+                pFields: &mut field,
+                ..Default::default()
+            };
+            let options = PRINTER_NOTIFY_OPTIONS {
+                Version: 2,
+                Flags: 0,
+                Count: 1,
+                pTypes: &mut job_fields,
+            };
+            let changes = unsafe {
+                FindFirstPrinterChangeNotification(
+                    handle,
+                    // No change filter: the options alone ask for each job's status.
+                    0,
+                    0,
+                    Some(&options as *const PRINTER_NOTIFY_OPTIONS as *const c_void),
+                )
+            };
+            if changes.is_invalid() {
+                unsafe {
+                    let _ = ClosePrinter(handle);
+                }
+                return None;
+            }
+            Some(Watch {
+                printer: handle,
+                changes,
+            })
+        }
+
+        /// Wait up to `timeout` for a report of one job, and return the status bits
+        /// it holds: 0 when none came. `None` means the watch has ended.
+        fn statuses(&self, job_id: u32, timeout: std::time::Duration) -> Option<u32> {
+            let deadline = std::time::Instant::now() + timeout;
+            loop {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                let waited = unsafe { WaitForSingleObject(self.changes, left.as_millis() as u32) };
+                if waited == WAIT_TIMEOUT {
+                    return Some(0);
+                }
+                if waited != WAIT_OBJECT_0 {
+                    return None;
+                }
+
+                // This call also resets the signal, so it runs for a report of another job too.
+                let mut info: *mut c_void = std::ptr::null_mut();
+                let read = unsafe {
+                    FindNextPrinterChangeNotification(self.changes, None, None, Some(&mut info))
+                };
+                if !read.as_bool() {
+                    return None;
+                }
+                if info.is_null() {
+                    continue;
+                }
+
+                let info = info as *const PRINTER_NOTIFY_INFO;
+                let (bits, lost) = unsafe {
+                    // `aData` is declared with one entry and holds `Count` of them.
+                    let entries = std::slice::from_raw_parts(
+                        std::ptr::addr_of!((*info).aData).cast::<PRINTER_NOTIFY_INFO_DATA>(),
+                        (*info).Count as usize,
+                    );
+                    let bits = entries
+                        .iter()
+                        .filter(|entry| {
+                            entry.Type == JOB_NOTIFY_TYPE as u16
+                                && entry.Field == JOB_NOTIFY_FIELD_STATUS as u16
+                                && entry.Id == job_id
+                        })
+                        .map(|entry| entry.NotifyData.adwData[0])
+                        .reduce(|bits, status| bits | status);
+                    // The spooler lost reports, and sends no more on this handle.
+                    let lost = (*info).Flags & PRINTER_NOTIFY_INFO_DISCARDED != 0;
+                    let _ = FreePrinterNotifyInfo(info);
+                    (bits, lost)
+                };
+                if lost {
+                    return None;
+                }
+                // A report of other jobs alone does not end the wait: every job of a
+                // batch of labels gets every report of the batch.
+                if let Some(bits) = bits {
+                    return Some(bits);
+                }
+            }
+        }
+    }
+
+    // Any thread may use a spooler handle.
+    unsafe impl Send for Watch {}
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = FindClosePrinterChangeNotification(self.changes);
+                let _ = ClosePrinter(self.printer);
+            }
+        }
+    }
+
+    /// The job's own status bits that keep it from printing, and what each one shows as.
+    const JOB_PROBLEMS: [(u32, &str); 5] = [
+        (JOB_STATUS_PAUSED, "Paused in the print queue"),
+        (JOB_STATUS_OFFLINE, "Printer offline"),
+        (JOB_STATUS_PAPEROUT, "Printer out of labels"),
+        (JOB_STATUS_USER_INTERVENTION, "Printer needs attention"),
+        (JOB_STATUS_ERROR | JOB_STATUS_BLOCKED_DEVQ, "Printer error"),
+    ];
+
+    /// The same for the printer's status bits. A waiting job has no bit of its own
+    /// when its printer is paused or offline.
+    const PRINTER_PROBLEMS: [(u32, &str); 6] = [
+        (
+            PRINTER_STATUS_OFFLINE | PRINTER_STATUS_NOT_AVAILABLE,
+            "Printer offline",
+        ),
+        (PRINTER_STATUS_PAUSED, "Printer paused"),
+        (PRINTER_STATUS_PAPER_OUT, "Printer out of labels"),
+        (PRINTER_STATUS_DOOR_OPEN, "Printer door open"),
+        (PRINTER_STATUS_USER_INTERVENTION, "Printer needs attention"),
+        (
+            PRINTER_STATUS_ERROR | PRINTER_STATUS_PAPER_JAM,
+            "Printer error",
+        ),
+    ];
+
+    /// The status bits of a job that is leaving the queue. A printed job has
+    /// `JOB_STATUS_PRINTED` too, and a job that someone deleted has these alone.
+    const DELETED: u32 = JOB_STATUS_DELETING | JOB_STATUS_DELETED;
+
+    /// A read can find a job gone before the watch has said why. This is how long
+    /// the job's last report gets to arrive.
+    const LAST_REPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+    /// What one read of the queue finds of a job.
+    enum JobRead {
+        InQueue {
+            status: u32,
+            position: u32,
+        },
+        /// The spooler no longer has the job.
+        Gone,
+        /// The read failed for another reason, so the job may still be in the queue.
+        Unreadable,
+    }
+
+    fn read_job(handle: PRINTER_HANDLE, id: u32) -> JobRead {
+        // The first call only asks for the size, so it fails for a job that exists too.
+        let mut needed = 0u32;
+        unsafe {
+            let _ = GetJobW(handle, id, 1, None, &mut needed);
+        }
+        let mut buffer = vec![0u8; needed as usize];
+        if !unsafe { GetJobW(handle, id, 1, Some(&mut buffer), &mut needed) }.as_bool() {
+            // The spooler answers "invalid parameter" for a job ID it no longer has.
+            return if unsafe { GetLastError() } == ERROR_INVALID_PARAMETER {
+                JobRead::Gone
+            } else {
+                JobRead::Unreadable
+            };
+        }
+        if buffer.len() < std::mem::size_of::<JOB_INFO_1W>() {
+            return JobRead::Unreadable;
+        }
+        let info = unsafe { std::ptr::read_unaligned(buffer.as_ptr() as *const JOB_INFO_1W) };
+        JobRead::InQueue {
+            status: info.Status,
+            position: info.Position,
+        }
+    }
+
+    fn printer_problem(handle: PRINTER_HANDLE) -> Option<&'static str> {
+        let mut needed = 0u32;
+        unsafe {
+            let _ = GetPrinterW(handle, 2, None, &mut needed);
+        }
+        let mut buffer = vec![0u8; needed as usize];
+        unsafe { GetPrinterW(handle, 2, Some(&mut buffer), &mut needed) }.ok()?;
+        if buffer.len() < std::mem::size_of::<PRINTER_INFO_2W>() {
+            return None;
+        }
+        let info = unsafe { std::ptr::read_unaligned(buffer.as_ptr() as *const PRINTER_INFO_2W) };
+        if info.Attributes & PRINTER_ATTRIBUTE_WORK_OFFLINE != 0 {
+            return Some("Printer offline");
+        }
+        PRINTER_PROBLEMS
+            .iter()
+            .find(|(mask, _)| info.Status & mask != 0)
+            .map(|(_, reason)| *reason)
+    }
+
+    /// A job in the Windows print queue.
+    pub struct QueuedJob {
+        printer: HSTRING,
+        id: u32,
+        /// Every JOB_STATUS_* bit the queue has given the job.
+        seen: u32,
+        /// `None` when Windows gave no watch, or the watch ended. The job is then
+        /// followed by reads alone, and one deleted from the queue shows as printed.
+        watch: Option<Watch>,
+    }
+
+    impl QueuedJob {
+        /// Wait up to `timeout` for the watch to report, and keep the job's status bits.
+        fn listen(&mut self, timeout: std::time::Duration) {
+            let Some(watch) = &self.watch else {
+                std::thread::sleep(timeout);
+                return;
+            };
+            match watch.statuses(self.id, timeout) {
+                Some(bits) => self.seen |= bits,
+                None => {
+                    log::warn!(
+                        "Windows ended the watch on the print queue of {}: a job deleted from the queue will show as printed",
+                        self.printer
+                    );
+                    self.watch = None;
+                }
+            }
+        }
+
+        /// What became of the job, once the queue has said it printed or someone deleted it.
+        fn ended(&self) -> Option<super::QueueState> {
+            if self.seen & JOB_STATUS_PRINTED != 0 {
+                Some(super::QueueState::Printed)
+            } else if self.seen & DELETED != 0 {
+                Some(super::QueueState::Cancelled)
+            } else {
+                None
+            }
+        }
+
+        /// Wait up to `timeout` for news of the job, then say what the queue says of it.
+        pub fn wait(&mut self, timeout: std::time::Duration) -> super::QueueState {
+            self.listen(timeout);
+            if let Some(ended) = self.ended() {
+                return ended;
+            }
+
+            // A handle opened for each read still works after the spooler restarts.
+            let mut handle = PRINTER_HANDLE::default();
+            if unsafe { OpenPrinterW(PCWSTR(self.printer.as_ptr()), &mut handle, None) }.is_err() {
+                return super::QueueState::Waiting {
+                    position: None,
+                    problem: Some("Windows cannot reach the printer"),
+                };
+            }
+            let state = match read_job(handle, self.id) {
+                JobRead::InQueue { status, position } => {
+                    self.seen |= status;
+                    super::QueueState::Waiting {
+                        // The queue gives 0 when it does not say.
+                        position: (position != 0).then_some(position),
+                        problem: JOB_PROBLEMS
+                            .iter()
+                            .find(|(mask, _)| status & mask != 0)
+                            .map(|(_, reason)| *reason)
+                            .or_else(|| printer_problem(handle)),
+                    }
+                }
+                JobRead::Unreadable => super::QueueState::Waiting {
+                    position: None,
+                    problem: None,
+                },
+                JobRead::Gone => {
+                    let deadline = std::time::Instant::now() + LAST_REPORT_WAIT;
+                    while self.watch.is_some() && self.ended().is_none() {
+                        let left = deadline.saturating_duration_since(std::time::Instant::now());
+                        if left.is_zero() {
+                            break;
+                        }
+                        self.listen(left);
+                    }
+                    // It left the queue, and nothing said it was deleted.
+                    super::QueueState::Printed
+                }
+            };
+            unsafe {
+                let _ = ClosePrinter(handle);
+            }
+            self.ended().unwrap_or(state)
+        }
+    }
+
     /// Send raw bytes to a named printer via the Win32 spooler API.
-    pub fn send_raw(printer: &str, data: &[u8]) -> Result<(), String> {
+    pub fn send_raw(printer: &str, data: &[u8]) -> Result<Option<QueuedJob>, String> {
         let printer_hstring = HSTRING::from(printer);
         let mut handle = PRINTER_HANDLE::default();
 
@@ -193,8 +519,16 @@ mod platform {
                 .map_err(|e| format!("OpenPrinterW failed: {e}"))?;
         }
 
+        // The watch must exist before the job does, so no status of the job is missed.
+        let watch = Watch::start(&printer_hstring);
+        if watch.is_none() {
+            log::warn!(
+                "Windows gave no watch on the print queue of {printer}: a job deleted from the queue will show as printed"
+            );
+        }
+
         // Guard to ensure ClosePrinter runs even on early errors.
-        let result = (|| -> Result<(), String> {
+        let result = (|| -> Result<u32, String> {
             // DOC_INFO_1W fields are PWSTR. We cast from HSTRING's const pointer;
             // the spooler only reads through these pointers so this is safe.
             let doc_name = HSTRING::from("Dazzle Raw Print");
@@ -247,14 +581,21 @@ mod platform {
                     .map_err(|e| format!("EndDocPrinter failed: {e}"))?;
             }
 
-            Ok(())
+            Ok(job_id)
         })();
 
         unsafe {
             let _ = ClosePrinter(handle);
         }
 
-        result
+        result.map(|id| {
+            Some(QueuedJob {
+                printer: printer_hstring,
+                id,
+                seen: 0,
+                watch,
+            })
+        })
     }
 
     /// Retrieve the name of the default printer, if any.
@@ -288,7 +629,29 @@ pub fn discover() -> Result<Vec<Printer>, String> {
     platform::discover()
 }
 
-pub fn send_raw(printer: &str, data: &[u8]) -> Result<(), String> {
+/// What the system's print queue says of a job that `send_raw` left there.
+// Only the Windows queue is followed, so no other platform builds a value.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug)]
+pub enum QueueState {
+    /// Still in the queue. `position` is 1 for the job that prints next, and
+    /// `None` when the queue does not say. `problem` is what the queue reports,
+    /// such as "Printer offline".
+    Waiting {
+        position: Option<u32>,
+        problem: Option<&'static str>,
+    },
+    /// It printed.
+    Printed,
+    /// Someone deleted it from the queue before it printed.
+    Cancelled,
+}
+
+pub use platform::QueuedJob;
+
+/// Send raw bytes to a printer. `Some` is the job in the system's print queue,
+/// for the caller to follow. `None` means the system gives no job to follow.
+pub fn send_raw(printer: &str, data: &[u8]) -> Result<Option<QueuedJob>, String> {
     platform::send_raw(printer, data)
 }
 

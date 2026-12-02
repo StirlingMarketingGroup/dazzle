@@ -257,7 +257,6 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             commands::list_printers,
-            commands::print_zpl,
             commands::get_config,
             commands::set_config,
             commands::get_print_jobs,

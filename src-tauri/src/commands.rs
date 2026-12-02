@@ -7,13 +7,6 @@ pub fn list_printers() -> Result<Vec<printing::Printer>, String> {
 }
 
 #[tauri::command]
-pub fn print_zpl(printer: String, zpl: String) -> Result<(), String> {
-    printing::send_raw(&printer, zpl.as_bytes())?;
-    log::info!("Printed {} bytes to {printer}", zpl.len());
-    Ok(())
-}
-
-#[tauri::command]
 pub fn get_config(state: tauri::State<'_, Arc<AppState>>) -> Result<config::AppConfig, String> {
     state
         .config

@@ -35,6 +35,40 @@ describe('PrintLog', () => {
     expect(screen.getByText('Brother QL-800')).toBeInTheDocument();
   });
 
+  it('shows why a stuck job is stuck', () => {
+    useAppStore.setState({
+      printJobs: [
+        {
+          id: '1',
+          printer: 'Zebra ZD420',
+          timestamp: 1700000000,
+          status: 'stuck',
+          error: 'Printer offline',
+        },
+      ],
+    });
+
+    render(<PrintLog />);
+    expect(screen.getByText('Printer offline')).toBeInTheDocument();
+  });
+
+  it('shows why a failed job failed', () => {
+    useAppStore.setState({
+      printJobs: [
+        {
+          id: '1',
+          printer: 'Zebra ZD420',
+          timestamp: 1700000000,
+          status: 'failed',
+          error: 'Cancelled in the print queue',
+        },
+      ],
+    });
+
+    render(<PrintLog />);
+    expect(screen.getByText('Cancelled in the print queue')).toBeInTheDocument();
+  });
+
   it('shows section heading', () => {
     useAppStore.setState({ printJobs: [] });
     render(<PrintLog />);

@@ -1,5 +1,6 @@
-import { CheckCircle, XCircle, CircleNotch } from 'phosphor-react';
+import { CheckCircle, XCircle, CircleNotch, WarningCircle } from 'phosphor-react';
 import { useAppStore } from '@/store';
+import type { PrintJob } from '@/types';
 
 export default function PrintLog() {
   const printJobs = useAppStore((s) => s.printJobs);
@@ -23,7 +24,12 @@ export default function PrintLog() {
               title={job.error ?? job.zpl_preview ?? undefined}
             >
               <StatusIcon status={job.status} />
-              <span className="truncate flex-1">{job.printer}</span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate">{job.printer}</div>
+                {job.error && (
+                  <div className="truncate text-[11px] text-app-muted">{job.error}</div>
+                )}
+              </div>
               <span className="text-[11px] text-app-muted tabular-nums shrink-0">
                 {new Date(job.timestamp * 1000).toLocaleTimeString()}
               </span>
@@ -35,10 +41,12 @@ export default function PrintLog() {
   );
 }
 
-function StatusIcon({ status }: { status: string }) {
+function StatusIcon({ status }: { status: PrintJob['status'] }) {
   switch (status) {
     case 'completed':
       return <CheckCircle size={16} weight="fill" className="text-app-green shrink-0" />;
+    case 'stuck':
+      return <WarningCircle size={16} weight="fill" className="text-app-yellow shrink-0" />;
     case 'failed':
       return <XCircle size={16} weight="fill" className="text-app-red shrink-0" />;
     default:

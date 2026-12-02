@@ -129,10 +129,12 @@ await fetch('http://localhost:29100/print', {
 
 #### Responses
 
-- `200` — `{ "job_id": "..." }` — printed successfully
+- `200` — `{ "job_id": "..." }` — the system's print queue took the job
 - `400` — empty body, invalid base64, or no printer found
 - `413` — body too large (max 10 MB)
 - `500` — print command failed
+
+A `200` does not mean the label came out. On Windows, Dazzle follows the job in the print queue, and its window shows what happened: printed, stuck with the reason Windows gives (such as "Printer offline"), or cancelled. On macOS and Linux, Dazzle does not follow a job after `lp` takes it.
 
 ### `GET /status`
 
@@ -165,7 +167,7 @@ const printers = await res.json();
 ups.com prints a thermal label through UPS's own helper, the UPS Thermal Printing app. That app runs a small server on `127.0.0.1:4349`. Dazzle answers on that port the way version 3.0.0 of the app does, so a computer that runs Dazzle prints ups.com thermal labels with no UPS app installed.
 
 - **Printer.** The label goes to the printer Dazzle uses for a job that names none. Dazzle asks ups.com for a ZPL label.
-- **Pop-ups.** ups.com opens a small window on `127.0.0.1:4349` to hand the label over. Allow pop-ups from ups.com. The window closes by itself when the label has printed.
+- **Pop-ups.** ups.com opens a small window on `127.0.0.1:4349` to hand the label over. Allow pop-ups from ups.com. The window closes by itself when the print queue has taken the label.
 - **The UPS app.** On a computer that also has the UPS Thermal Printing app, whichever of the two starts first holds port 4349 and prints the ups.com labels. When the UPS app holds it, Dazzle's window says that the port is taken, and Dazzle's own API is not affected.
 - **Who can print this way.** The window takes a label only from a page on ups.com, over https. Dazzle refuses a request to port 4349 from any other website.
 
