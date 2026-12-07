@@ -377,7 +377,7 @@ async fn printers_handler() -> Result<Json<Vec<printing::Printer>>, (StatusCode,
 pub async fn status_handler(State(state): State<Arc<crate::AppState>>) -> Json<StatusResponse> {
     Json(StatusResponse {
         status: "running".to_string(),
-        // The release version lives in tauri.conf.json; Cargo.toml's is never bumped.
+        // The release workflow sets a release build's version. Any other build has Cargo.toml's.
         version: state.app_handle.package_info().version.to_string(),
     })
 }
