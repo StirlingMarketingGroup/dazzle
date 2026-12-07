@@ -14,7 +14,7 @@ Dazzle is a ZPL print server for thermal label printers. It is a Tauri desktop a
   - `printing.rs` finds printers and sends raw bytes: `lp -o raw` on macOS and Linux, the raw spool API on Windows. On Windows it says what the print queue did with a sent job (`QueuedJob`). It also picks the printer for a job that names none (`choice`): the Group Policy printer, then the user's saved one if it is installed, then one that looks like a ZPL printer, then the system default.
   - `notification_click.rs` makes a click on a notification open the window on Windows, also later from the notification center. Windows calls the COM class it registers.
   - `config.rs` is the saved config. `policy.rs` reads the settings an administrator sets through Group Policy, and `autostart.rs` is "launch at login". Both act on Windows only.
-- **Config files.** `src-tauri/tauri.conf.json` (it also holds the app's version), `src-tauri/capabilities/`, `src-tauri/Cargo.toml` and `package.json`.
+- **Config files.** `src-tauri/tauri.conf.json`, `src-tauri/capabilities/`, `src-tauri/Cargo.toml` and `package.json`.
 - **Client library, `packages/client/`.** The release publishes it to npm as `dazzle-zpl`.
 - **Build output, `dist/`.** Do not commit artifacts.
 
@@ -93,8 +93,9 @@ CI also runs `npm run check` and `npm run test:run`.
 
 ## Releasing
 
-- Release by changing `version` in `src-tauri/tauri.conf.json` in a pull request. Its merge is the release. Never push a `v*` tag.
-- Pick the version by semantic versioning: patch for a fix, minor for a feature, major for a breaking change. "Releasing" in `README.md` says what counts as breaking.
+- A release starts by hand, from `master`: `gh workflow run release.yml`, or with `-f bump=minor`. The workflow picks the next version from the newest `v1.2.3` tag. Never push a `v*` tag.
+- No file holds the app's version. Never add a version line that a pull request has to change.
+- Pick the bump by semantic versioning: patch for a fix, minor for a feature, major for a breaking change. "Releasing" in `README.md` says what counts as breaking.
 - Before changing a workflow file, read "Releasing" in `README.md` for the rules it must keep.
 
 ## Security & Configuration Tips

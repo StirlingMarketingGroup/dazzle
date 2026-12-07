@@ -235,29 +235,39 @@ npm run tauri build
 
 ### Releasing
 
-The app's version lives in one place: `version` in `src-tauri/tauri.conf.json`. No
-`package.json` holds one, and the `version` in `src-tauri/Cargo.toml` is not the app's
-version.
+A release starts by hand, from `master`:
 
-Versions follow [Semantic Versioning](https://semver.org):
+```bash
+gh workflow run release.yml
+gh workflow run release.yml -f bump=minor
+```
+
+The first form releases the next patch version. `.github/workflows/release.yml` picks
+the next version from the newest `v1.2.3` tag. No file holds the app's version. A build
+outside a release, such as `npm run tauri build`, has the version in
+`src-tauri/Cargo.toml`, which stays at 0.1.0.
+
+Whoever starts the release picks the bump by [Semantic Versioning](https://semver.org).
+The bump covers every change merged since the last release:
 
 - **Patch**, such as 1.0.1: a fix.
 - **Minor**, such as 1.1.0: a new feature that breaks nothing.
 - **Major**, such as 2.0.0: a change that breaks something a client or an administrator
   relies on. That is the HTTP API, the `dazzle-zpl` client, or a Group Policy value.
 
-To release, change that version in a pull request and merge it.
-`.github/workflows/release.yml` then:
+The workflow then:
 
-1. Creates the GitHub release and its tag `v<version>` on the merge commit.
-2. Builds the installers for every platform and uploads them to the release.
+1. Creates the GitHub release and its tag `v<version>` on the commit the run started
+   from.
+2. Builds the installers for every platform with that version and uploads them to the
+   release.
 3. Publishes the `dazzle-zpl` client to npm with the same version.
 
-When a release job fails, re-run the failed jobs from the run's page. When the failure
-needs a code change, merge the fix with the next version: a version releases only from
-the commit that holds its tag. Do not push a `v*` tag or create a release by hand: no
-workflow starts from one, and the workflow does not release a version whose tag already
-sits on another commit.
+When a release job fails, re-run the failed jobs from the run's page. While `master` has
+not moved, starting the workflow again also finishes that release: a commit that holds a
+version tag keeps its version. When the failure needs a code change, merge the fix and
+start a new release, which gets the next version. Do not push a `v*` tag or create a
+release by hand: the next version comes from the newest tag.
 
 Rules a workflow change must keep
 ([#121](https://github.com/StirlingMarketingGroup/dazzle/issues/121)):

@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Dazzle",
-  "version": "1.2.1",
   "identifier": "com.stirlingmarketinggroup.dazzle",
   "build": {
     "frontendDist": "../dist",

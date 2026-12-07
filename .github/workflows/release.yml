@@ -1,61 +1,85 @@
 name: Release
 
-# A release starts when master gets a commit whose version in src-tauri/tauri.conf.json
-# has no tag yet. A pull request changes the version, and its merge is the release.
+# A release starts by hand, from master: `gh workflow run release.yml`, or with
+# `-f bump=minor`. The version comes from the newest v1.2.3 tag, so no file holds it.
 # Only a run on master can release: a run from another ref uses that ref's copy of this
-# file, and the "release" environment admits only master.
+# file, and the "release" environment admits only master. A pull request gets a dry run.
 
 on:
-  push:
-    branches: ['master']
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version goes up
+        type: choice
+        options: [patch, minor, major]
+        default: patch
   pull_request:
 
 permissions:
   contents: read
 
 concurrency:
-  # A new push to a pull request replaces its dry run. Each push to master has a group
-  # of its own, so no later push cancels a release or takes its place in line.
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  # A new push to a pull request replaces its dry run. One release runs at a time, so
+  # two runs never pick the same version.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || 'release' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   plan:
     name: Plan Release
-    if: ${{ github.event_name == 'push' }}
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
-      release: ${{ steps.plan.outputs.release }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Every tag: the next version comes from the newest one.
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Create the release when the version is new
+      - name: Pick the version and create the release
         id: plan
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUMP: ${{ inputs.bump }}
         run: |
           set -euo pipefail
-          tag="v$(jq -er .version src-tauri/tauri.conf.json)"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
-          tagged=$(git ls-remote origin "refs/tags/$tag" | cut -f1)
-          if [[ -z "$tagged" ]]; then
-            # The build jobs fill in the release's name, notes and installers.
-            gh release create "$tag" --target "$GITHUB_SHA" --title "Dazzle $tag" --notes ''
-          elif [[ "$tagged" != "$GITHUB_SHA" ]]; then
-            echo "$tag is already released from $tagged. Nothing to do."
-            exit 0
+          if [[ "$GITHUB_REF" != refs/heads/master ]]; then
+            echo "::error::A release runs from master. This run is on $GITHUB_REF."
+            exit 1
           fi
-          # The tag is on this commit: it is new, or a re-run found the one it made.
-          echo "release=true" >> "$GITHUB_OUTPUT"
+
+          # Only a tag of the form v1.2.3 is a version. Anyone who can push a branch can
+          # push a tag, and the version reaches the jobs that publish.
+          versions() { grep -Ex 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' || true; }
+
+          # A version tag on this commit means an earlier run started this release. Keep
+          # its version, so a new run on this commit finishes it.
+          tag=$(git tag --points-at HEAD --sort=-v:refname | versions | sed -n 1p)
+          if [[ -n "$tag" ]]; then
+            echo "::notice::This commit is already $tag. This run finishes that release, and the bump is not used."
+          else
+            newest=$(git tag --sort=-v:refname | versions | sed -n 1p)
+            IFS=. read -r major minor patch <<< "${newest#v}"
+            case "$BUMP" in
+              major) tag="v$((major + 1)).0.0" ;;
+              minor) tag="v$major.$((minor + 1)).0" ;;
+              patch) tag="v$major.$minor.$((patch + 1))" ;;
+            esac
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Releasing $tag" >> "$GITHUB_STEP_SUMMARY"
+
+          # The build jobs fill in the release's name, notes and installers.
+          gh release view "$tag" > /dev/null 2>&1 ||
+            gh release create "$tag" --target "$GITHUB_SHA" --title "Dazzle $tag" --notes ''
 
   release:
     name: Release (${{ matrix.arch }}-${{ matrix.target }})
     needs: plan
-    if: ${{ needs.plan.outputs.release == 'true' }}
     runs-on: ${{ matrix.os }}
     # Only master can use the "release" environment. A secret this job needs goes there,
     # never in the repo's or the org's secrets, which any pushed branch can read. The
@@ -189,7 +213,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/tauri
-          key: tauri-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('src-tauri/tauri.conf.json') }}
+          # package-lock.json pins the Tauri CLI, which downloads what this holds.
+          key: tauri-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('package-lock.json') }}
           restore-keys: |
             tauri-${{ runner.os }}-${{ matrix.target }}-
             tauri-${{ runner.os }}-
@@ -205,7 +230,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/Library/Caches/tauri
-          key: tauri-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('src-tauri/tauri.conf.json') }}
+          # package-lock.json pins the Tauri CLI, which downloads what this holds.
+          key: tauri-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('package-lock.json') }}
           restore-keys: |
             tauri-${{ runner.os }}-${{ matrix.target }}-
             tauri-${{ runner.os }}-
@@ -249,6 +275,15 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           rm -rf "src-tauri/target/${{ matrix.target }}/release/bundle/appimage" || true
+
+      # The repo's copy of this file holds no version. Tauri and tauri-action read the
+      # version here, so the installers, their names and the app's own report follow it.
+      - &set_version
+        name: Set the version
+        shell: bash
+        run: |
+          jq --arg version "${RELEASE_TAG#v}" '.version = $version' src-tauri/tauri.conf.json > tauri.conf.json
+          mv tauri.conf.json src-tauri/tauri.conf.json
 
       - name: Build and publish installers
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
@@ -378,6 +413,9 @@ jobs:
       fail-fast: false
       # The dry run builds on the runners the release builds on.
       matrix: *release_targets
+    env:
+      # A pull request has no release tag, so the dry run builds a stand-in version.
+      RELEASE_TAG: v0.1.0
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -396,6 +434,7 @@ jobs:
       - *install_frontend_dependencies
       - *clean_macos_bundles
       - *clean_linux_bundles
+      - *set_version
 
       - name: Build Tauri bundle
         run: npm run tauri build -- --ci --target ${{ matrix.target }} --verbose ${{ matrix.bundles }}
@@ -412,7 +451,6 @@ jobs:
   publish-npm:
     name: Publish Client to npm
     needs: plan
-    if: ${{ needs.plan.outputs.release == 'true' }}
     runs-on: ubuntu-latest
     environment:
       name: release
@@ -442,5 +480,10 @@ jobs:
       - name: Publish to npm
         working-directory: packages/client
         run: |
-          npm pkg set version="${RELEASE_TAG#v}"
+          version="${RELEASE_TAG#v}"
+          if [[ -n "$(npm view "dazzle-zpl@$version" version 2> /dev/null)" ]]; then
+            echo "dazzle-zpl $version is already on npm."
+            exit 0
+          fi
+          npm pkg set version="$version"
           npm publish --access public --provenance
