@@ -438,7 +438,7 @@ mod platform {
                 None => {
                     log::warn!(
                         "Windows ended the watch on the print queue of {}: a job deleted from the queue will show as printed",
-                        self.printer
+                        self.printer.display()
                     );
                     self.watch = None;
                 }
