@@ -211,8 +211,14 @@ request's branch:
    crate family in `Cargo.lock`.
 3. Commit both files and push.
 
-A Tauri major upgrade needs a migration, so the group leaves it out. Other npm and
-Cargo packages keep their own weekly groups.
+A Tauri major upgrade needs a migration, so the group leaves it out.
+
+The `windows` and `windows-core` crates build only when both are on the same `0.x`
+version. Patch versions can differ. So Dependabot puts both in one `windows` pull
+request. When the new version changes an API the app uses, that pull request's Windows
+dry-run builds fail and name the lines to change. Fix them on its branch.
+
+Other npm and Cargo packages keep their own weekly groups.
 
 ### Prerequisites
 

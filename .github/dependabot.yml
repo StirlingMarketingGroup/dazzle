@@ -77,6 +77,14 @@ updates:
     ignore:
       - dependency-name: 'tauri*'
     groups:
+      # `windows` and `windows-core` build only on the same 0.x version, so one pull
+      # request moves both. This group is first because a crate joins the first group
+      # that matches it.
+      windows:
+        applies-to: 'version-updates'
+        patterns:
+          - 'windows'
+          - 'windows-core'
       minor-and-patch:
         applies-to: 'version-updates'
         update-types:
