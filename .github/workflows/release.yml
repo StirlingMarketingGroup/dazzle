@@ -25,9 +25,40 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  check-release-secrets:
+    name: Check Release Settings
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    # Check before plan creates a tag. Only the Mac runners need the values.
+    environment:
+      name: release
+      deployment: false
+    permissions: {}
+    steps:
+      - name: Verify Apple signing settings
+        env:
+          HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          HAS_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+          HAS_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_SIGNING_IDENTITY != '-' }}
+          HAS_APPLE_ID: ${{ secrets.APPLE_ID != '' }}
+          HAS_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD != '' }}
+          HAS_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID != '' }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in "${!HAS_APPLE_@}"; do
+            if [[ "${!name}" != true ]]; then
+              missing+=("${name#HAS_}")
+            fi
+          done
+          if ((${#missing[@]} > 0)); then
+            echo "::error::Missing or invalid release environment settings: ${missing[*]}"
+            exit 1
+          fi
+
   plan:
     name: Plan Release
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    needs: check-release-secrets
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -81,9 +112,7 @@ jobs:
     name: Release (${{ matrix.arch }}-${{ matrix.target }})
     needs: plan
     runs-on: ${{ matrix.os }}
-    # Only master can use the "release" environment. A secret this job needs goes there,
-    # never in the repo's or the org's secrets, which any pushed branch can read. The
-    # APPLE_* secrets are the exception for now: see "Releasing" in README.md.
+    # Only master can read the release secrets. A branch could read repo or org secrets.
     # Every runner is GitHub-hosted: the org's own runner boxes run other repos' pull
     # request code, and this job's token writes the installers people download. For the
     # same reason it names a third-party action by commit: a tag can move.
@@ -241,27 +270,35 @@ jobs:
         run: npm ci
 
       - name: Import Apple Certificate
-        if: runner.os == 'macOS' && env.APPLE_CERTIFICATE != ''
+        if: runner.os == 'macOS'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         run: |
-          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
-          KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
+          set -euo pipefail
+          umask 077
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          CERT_PATH="$RUNNER_TEMP/certificate.p12"
+          CA_PATH="$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          trap 'rm -f "$CERT_PATH" "$CA_PATH"' EXIT
+
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          curl -sL "https://www.apple.com/certificateauthority/DeveloperIDCA.cer" -o $RUNNER_TEMP/DeveloperIDCA.cer
-          curl -sL "https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer" -o $RUNNER_TEMP/DeveloperIDG2CA.cer
-          security import $RUNNER_TEMP/DeveloperIDCA.cer -k "$KEYCHAIN_PATH" -T /usr/bin/codesign || true
-          security import $RUNNER_TEMP/DeveloperIDG2CA.cer -k "$KEYCHAIN_PATH" -T /usr/bin/codesign || true
-          rm -f $RUNNER_TEMP/DeveloperIDCA.cer $RUNNER_TEMP/DeveloperIDG2CA.cer
-          echo "$APPLE_CERTIFICATE" | base64 --decode > $RUNNER_TEMP/certificate.p12
-          security import $RUNNER_TEMP/certificate.p12 -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-          EXISTING_KEYCHAINS=$(security list-keychains -d user | tr -d '"' | tr '\n' ' ')
-          security list-keychain -d user -s "$KEYCHAIN_PATH" $EXISTING_KEYCHAINS
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          rm -f $RUNNER_TEMP/certificate.p12
+
+          curl -fsSL "https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer" -o "$CA_PATH"
+          security import "$CA_PATH" -k "$KEYCHAIN_PATH" -T /usr/bin/codesign
+
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_PATH"
+          if [[ ! -s "$CERT_PATH" ]]; then
+            echo "::error::Decoded APPLE_CERTIFICATE is empty."
+            exit 1
+          fi
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" > /dev/null
 
       - &clean_macos_bundles
         name: Clean up stale build artifacts (macOS)
@@ -286,6 +323,7 @@ jobs:
           mv tauri.conf.json src-tauri/tauri.conf.json
 
       - name: Build and publish installers
+        if: runner.os != 'macOS'
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -294,7 +332,6 @@ jobs:
           TAURI_LOG: trace
           RUST_LOG: tauri_bundler=debug
           TAURI_BUNDLE_LINUX_APPIMAGE_ARGS: ${{ runner.os == 'Linux' && '--verbosity=2' || '' }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}
         with:
           tagName: ${{ env.RELEASE_TAG }}
           releaseName: Dazzle ${{ env.RELEASE_TAG }}
@@ -314,62 +351,126 @@ jobs:
           releaseAssetNamePattern: 'dazzle_[version]_${{ matrix.friendly_os }}_${{ matrix.friendly_arch }}[_setup][ext]'
           args: --target ${{ matrix.target }} --verbose ${{ matrix.bundles }}
 
-      - name: Create and notarize DMG (macOS)
+      - name: Build macOS app
         if: runner.os == 'macOS'
         env:
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: npm run tauri build -- --ci --target ${{ matrix.target }} --bundles app
+
+      - name: Verify macOS app signature
+        if: runner.os == 'macOS'
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then
+            echo "::error::APPLE_TEAM_ID must be a 10-character uppercase alphanumeric Apple Team ID."
+            exit 1
+          fi
+
+          VERSION="${RELEASE_TAG#v}"
+          BASE_NAME="dazzle_${VERSION}_${{ matrix.friendly_os }}_${{ matrix.friendly_arch }}"
+          BUNDLE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle"
+          APP_PATH="$BUNDLE_DIR/macos/Dazzle.app"
+          DMG_PATH="$BUNDLE_DIR/dmg/${BASE_NAME}.dmg"
+          ARCHIVE_PATH="$BUNDLE_DIR/macos/${BASE_NAME}.app.tar.gz"
+
+          if [[ ! -d "$APP_PATH" ]]; then
+            echo "::error::Expected macOS app bundle not found at $APP_PATH."
+            exit 1
+          fi
+
+          REQUIREMENT="=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""
+          codesign --verify --deep --strict -R "$REQUIREMENT" "$APP_PATH"
+          echo "Verified strict Developer ID signature for $APP_PATH."
+
+          {
+            echo "MACOS_APP_PATH=$APP_PATH"
+            echo "MACOS_DMG_PATH=$DMG_PATH"
+            echo "MACOS_ARCHIVE_PATH=$ARCHIVE_PATH"
+          } >> "$GITHUB_ENV"
+
+      - name: Create DMG (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$MACOS_DMG_PATH")"
+
+          STAGING="$(mktemp -d)"
+          trap 'rm -rf "$STAGING"' EXIT
+          cp -a "$MACOS_APP_PATH" "$STAGING/"
+          ln -s /Applications "$STAGING/Applications"
+
+          created=false
+          for attempt in 1 2 3; do
+            if hdiutil create -volname "Dazzle" -srcfolder "$STAGING" -ov -format UDZO "$MACOS_DMG_PATH"; then
+              created=true
+              break
+            fi
+            if [[ "$attempt" -lt 3 ]]; then
+              echo "hdiutil attempt $attempt failed, retrying in 10s..."
+              sleep 10
+            fi
+          done
+          if [[ "$created" != true || ! -s "$MACOS_DMG_PATH" ]]; then
+            echo "::error::Failed to create DMG at $MACOS_DMG_PATH."
+            exit 1
+          fi
+
+      - name: Notarize and staple macOS installers
+        if: runner.os == 'macOS'
+        env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          TARGET_DIR=src-tauri/target
-          APP_PATH="$TARGET_DIR/${{ matrix.target }}/release/bundle/macos/Dazzle.app"
-          VERSION="${RELEASE_TAG#v}"
-          FRIENDLY_OS="${{ matrix.friendly_os }}"
-          FRIENDLY_ARCH="${{ matrix.friendly_arch }}"
-          DMG_NAME="dazzle_${VERSION}_${FRIENDLY_OS}_${FRIENDLY_ARCH}.dmg"
-          DMG_DIR="$TARGET_DIR/${{ matrix.target }}/release/bundle/dmg"
-          DMG_PATH="$DMG_DIR/$DMG_NAME"
-
-          mkdir -p "$DMG_DIR"
-
-          STAGING=$(mktemp -d)
-          cp -R "$APP_PATH" "$STAGING/"
-          ln -s /Applications "$STAGING/Applications"
-
-          for attempt in 1 2 3; do
-            hdiutil create -volname "Dazzle" -srcfolder "$STAGING" -ov -format UDZO "$DMG_PATH" && break
-            echo "hdiutil attempt $attempt failed, retrying in 10s..."
-            sleep 10
-          done
-          rm -rf "$STAGING"
-
-          if [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ]; then
-            echo "Notarizing $DMG_NAME..."
-            xcrun notarytool submit "$DMG_PATH" \
-              --apple-id "$APPLE_ID" \
-              --password "$APPLE_PASSWORD" \
-              --team-id "$APPLE_TEAM_ID" \
-              --wait
-            xcrun stapler staple "$DMG_PATH"
-            echo "DMG notarized and stapled: $DMG_PATH"
-          else
-            echo "Skipping notarization — Apple credentials not configured"
+          DMG_NAME="$(basename "$MACOS_DMG_PATH")"
+          echo "Notarizing $DMG_NAME..."
+          notary_output="$(xcrun notarytool submit "$MACOS_DMG_PATH" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait \
+            --output-format json)"
+          notary_status="$(printf '%s\n' "$notary_output" | jq -er '.status')"
+          notary_id="$(printf '%s\n' "$notary_output" | jq -r '.id // "unknown"')"
+          if [[ "$notary_status" != "Accepted" ]]; then
+            echo "::error::Apple notarization failed for $DMG_NAME (status: $notary_status, submission id: $notary_id)."
+            exit 1
           fi
 
-      - name: Upload DMG to release (macOS)
+          xcrun stapler staple "$MACOS_DMG_PATH"
+          xcrun stapler validate "$MACOS_DMG_PATH"
+          xcrun stapler staple "$MACOS_APP_PATH"
+          xcrun stapler validate "$MACOS_APP_PATH"
+          echo "Notarized, stapled, and validated $DMG_NAME and Dazzle.app."
+
+      - name: Package and upload macOS installers
         if: runner.os == 'macOS'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TARGET_DIR=src-tauri/target
-          VERSION="${RELEASE_TAG#v}"
-          FRIENDLY_OS="${{ matrix.friendly_os }}"
-          FRIENDLY_ARCH="${{ matrix.friendly_arch }}"
-          DMG_NAME="dazzle_${VERSION}_${FRIENDLY_OS}_${FRIENDLY_ARCH}.dmg"
-          DMG_PATH="$TARGET_DIR/${{ matrix.target }}/release/bundle/dmg/$DMG_NAME"
-          gh release upload "$RELEASE_TAG" "$DMG_PATH" --clobber
+          set -euo pipefail
+          COPYFILE_DISABLE=1 tar -czf "$MACOS_ARCHIVE_PATH" \
+            -C "$(dirname "$MACOS_APP_PATH")" \
+            Dazzle.app
+
+          if [[ ! -s "$MACOS_DMG_PATH" || ! -s "$MACOS_ARCHIVE_PATH" ]]; then
+            echo "::error::Missing or empty macOS release asset."
+            exit 1
+          fi
+
+          gh release upload "$RELEASE_TAG" "$MACOS_DMG_PATH" "$MACOS_ARCHIVE_PATH" --clobber
+
+      - name: Clean up Apple signing keychain (macOS)
+        if: always() && runner.os == 'macOS'
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          if [[ -f "$KEYCHAIN_PATH" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" 2> /dev/null || rm -f "$KEYCHAIN_PATH"
+          fi
 
       - &dump_linuxdeploy_diagnostics
         name: Dump linuxdeploy diagnostics

@@ -261,19 +261,36 @@ The bump covers every change merged since the last release:
 - **Major**, such as 2.0.0: a change that breaks something a client or an administrator
   relies on. That is the HTTP API, the `dazzle-zpl` client, or a Group Policy value.
 
-The workflow then:
+The workflow checks the Apple settings before it creates a release and tag on the
+commit the run started from. It builds the installers and publishes the `dazzle-zpl`
+client to npm with that same version.
 
-1. Creates the GitHub release and its tag `v<version>` on the commit the run started
-   from.
-2. Builds the installers for every platform with that version and uploads them to the
-   release.
-3. Publishes the `dazzle-zpl` client to npm with the same version.
+#### Mac signing and verification
 
-When a release job fails, re-run the failed jobs from the run's page. While `master` has
-not moved, starting the workflow again also finishes that release: a commit that holds a
-version tag keeps its version. When the failure needs a code change, merge the fix and
-start a new release, which gets the next version. Do not push a `v*` tag or create a
-release by hand: the next version comes from the newest tag.
+Keep all six secrets in the `release` environment on `master`. Use Dazzle’s own
+Developer ID Application certificate (`APPLE_CERTIFICATE`), its export password
+(`APPLE_CERTIFICATE_PASSWORD`) and its full signing name (`APPLE_SIGNING_IDENTITY`).
+Apple notarization uses `APPLE_ID`, the app-specific `APPLE_PASSWORD` and `APPLE_TEAM_ID`.
+
+Check the names without printing values. Only the first command should list any
+`APPLE_*` names. A shared secret can take the place of a missing environment secret.
+
+```bash
+gh secret list --env release
+gh secret list
+gh api repos/{owner}/{repo}/actions/organization-secrets --jq '.secrets[].name'
+```
+
+Each Mac build checks the app’s Developer ID signature and team, then sends the
+disk image to Apple. It uploads both downloads only after Apple accepts the image
+and the job validates the tickets attached to the image and the app for the archive.
+Use `xcrun stapler validate` on the downloaded DMG and on the app extracted from
+the archive. Mount the DMG and check its app with `spctl -a -vv`.
+
+If the settings check fails, fix the secrets and start the workflow again. If a build
+fails after the tag exists, rerun the failed jobs. Starting another run on the same
+commit reuses the tag. If the fix needs a code change, merge it and start a new release.
+The workflow picks the next version. Do not push a `v*` tag or create a release by hand.
 
 Rules a workflow change must keep
 ([#121](https://github.com/StirlingMarketingGroup/dazzle/issues/121)):
@@ -282,9 +299,7 @@ Rules a workflow change must keep
   app past it, so no workflow holds a key that could.
 - **A secret belongs to the `release` environment, which only `master` can use.** A
   branch brings its own workflow files, so any pushed branch can read a secret of the
-  repo or the org. The six Apple signing secrets are still org secrets until
-  [marlin#797](https://github.com/StirlingMarketingGroup/marlin/issues/797) replaces
-  them.
+  repo or the org.
 - **A workflow's token is read-only unless a job asks for more.**
 - **Every job runs on a GitHub-hosted runner.** The org's own runner boxes take no job
   from a public repo. They also run the pull request code of the org's other repos, so
