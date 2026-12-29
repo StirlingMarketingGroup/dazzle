@@ -20,7 +20,7 @@ jobs:
   lint-typecheck-rust:
     # GitHub-hosted: the org's own runner boxes take no job from a public repo.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
 
